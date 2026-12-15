@@ -17,13 +17,12 @@ import (
 	"sync"
 	"time"
 
+	"github.com/cli/go-gh/v2/pkg/auth"
 	"github.com/k1LoW/donegroup"
 	"github.com/k1LoW/gh-wait/internal/action"
 	"github.com/k1LoW/gh-wait/internal/checker"
 	"github.com/k1LoW/gh-wait/internal/rule"
 	"github.com/k1LoW/gh-wait/version"
-	factory "github.com/k1LoW/go-github-client/v83/factory"
-	"github.com/shurcooL/githubv4"
 )
 
 const (
@@ -40,7 +39,7 @@ type State struct {
 	// Per-rule polling goroutine management
 	ruleLoopMu sync.Mutex
 	ruleLoops  map[string]context.CancelFunc
-	checkers   map[string]checker.Checker
+	checkers   *checkerPool
 	actions    map[string]action.Action
 	parentCtx  context.Context
 }
@@ -447,34 +446,13 @@ func Run(ctx context.Context, addr string, port int) error {
 		slog.Warn("failed to load state", "error", err)
 	}
 
-	// Initialize GitHub client for checkers
-	ghClient, err := factory.NewGithubClient()
-	if err != nil {
-		return fmt.Errorf("failed to create GitHub client: %w", err)
-	}
-
-	// Get current authenticated user to ignore self-triggered events
-	var currentUser string
-	if u, _, err := ghClient.Users.Get(ctx, ""); err == nil {
-		currentUser = u.GetLogin()
-		slog.Info("authenticated user", "login", currentUser)
-	} else {
-		slog.Warn("failed to get authenticated user, self-filtering disabled", "error", err)
-	}
-
-	_, _, _, v4ep := factory.GetTokenAndEndpoints()
-	var v4Client *githubv4.Client
-	if v4ep == "https://api.github.com/graphql" || v4ep == "" {
-		v4Client = githubv4.NewClient(ghClient.Client())
-	} else {
-		v4Client = githubv4.NewEnterpriseClient(v4ep, ghClient.Client())
-	}
-
-	checkers := map[string]checker.Checker{
-		"pr":         checker.NewPRChecker(ghClient, currentUser),
-		"issue":      checker.NewIssueChecker(ghClient, currentUser),
-		"workflow":   checker.NewWorkflowChecker(ghClient, currentUser),
-		"discussion": checker.NewDiscussionChecker(v4Client, currentUser),
+	// GitHub clients and checkers are created per host on first use.
+	// Rules without a host use the default host (GH_HOST or gh's only
+	// authenticated host, falling back to github.com).
+	defaultHost, _ := auth.DefaultHost()
+	checkers := newCheckerPool(defaultHost, newGitHubCheckerSet)
+	if _, err := checkers.set(ctx, checkers.defaultHost); err != nil {
+		slog.Warn("failed to initialize GitHub client for default host", "host", checkers.defaultHost, "error", err)
 	}
 	actions := map[string]action.Action{
 		"log":    &action.LogAction{},
@@ -628,8 +606,12 @@ func (s *State) checkSingleRule(ctx context.Context, id string) {
 		return
 	}
 
-	c, ok := s.checkers[r.Type]
-	if !ok {
+	if s.checkers == nil {
+		return
+	}
+	c, err := s.checkers.checkerFor(ctx, r)
+	if err != nil {
+		slog.Error("failed to get checker", "rule_id", r.ID, "host", s.checkers.hostFor(r), "error", err)
 		return
 	}
 

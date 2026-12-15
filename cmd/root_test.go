@@ -84,7 +84,13 @@ func TestTransformURLArgs(t *testing.T) {
 		{
 			"GHE URL preserves host",
 			[]string{"https://ghe.example.com/org/project/pull/7", "--approved"},
-			[]string{"pr", "7", "--repo", "org/project", "--url", "https://ghe.example.com/org/project/pull/7", "--approved"},
+			[]string{"pr", "7", "--repo", "ghe.example.com/org/project", "--url", "https://ghe.example.com/org/project/pull/7", "--approved"},
+			true,
+		},
+		{
+			"GHE workflow run URL preserves host",
+			[]string{"https://ghe.example.com/org/project/actions/runs/99", "--failed"},
+			[]string{"workflow", "99", "--repo", "ghe.example.com/org/project", "--url", "https://ghe.example.com/org/project/actions/runs/99", "--failed"},
 			true,
 		},
 		{

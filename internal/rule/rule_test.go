@@ -8,60 +8,60 @@ import (
 
 func TestGenerateID(t *testing.T) {
 	t.Run("deterministic", func(t *testing.T) {
-		id1 := GenerateID("pr", "owner/repo", 1, []string{"approved"}, nil, 0, nil)
-		id2 := GenerateID("pr", "owner/repo", 1, []string{"approved"}, nil, 0, nil)
+		id1 := GenerateID("", "pr", "owner/repo", 1, []string{"approved"}, nil, 0, nil)
+		id2 := GenerateID("", "pr", "owner/repo", 1, []string{"approved"}, nil, 0, nil)
 		if id1 != id2 {
 			t.Errorf("expected same ID, got %s and %s", id1, id2)
 		}
 	})
 
 	t.Run("order independent", func(t *testing.T) {
-		id1 := GenerateID("pr", "owner/repo", 1, []string{"approved", "merged"}, nil, 0, nil)
-		id2 := GenerateID("pr", "owner/repo", 1, []string{"merged", "approved"}, nil, 0, nil)
+		id1 := GenerateID("", "pr", "owner/repo", 1, []string{"approved", "merged"}, nil, 0, nil)
+		id2 := GenerateID("", "pr", "owner/repo", 1, []string{"merged", "approved"}, nil, 0, nil)
 		if id1 != id2 {
 			t.Errorf("expected same ID regardless of condition order, got %s and %s", id1, id2)
 		}
 	})
 
 	t.Run("different for different inputs", func(t *testing.T) {
-		id1 := GenerateID("pr", "owner/repo", 1, []string{"approved"}, nil, 0, nil)
-		id2 := GenerateID("pr", "owner/repo", 2, []string{"approved"}, nil, 0, nil)
+		id1 := GenerateID("", "pr", "owner/repo", 1, []string{"approved"}, nil, 0, nil)
+		id2 := GenerateID("", "pr", "owner/repo", 2, []string{"approved"}, nil, 0, nil)
 		if id1 == id2 {
 			t.Errorf("expected different IDs for different numbers")
 		}
 
-		id3 := GenerateID("issue", "owner/repo", 1, []string{"approved"}, nil, 0, nil)
+		id3 := GenerateID("", "issue", "owner/repo", 1, []string{"approved"}, nil, 0, nil)
 		if id1 == id3 {
 			t.Errorf("expected different IDs for different types")
 		}
 	})
 
 	t.Run("8 hex chars", func(t *testing.T) {
-		id := GenerateID("pr", "owner/repo", 1, []string{"approved"}, nil, 0, nil)
+		id := GenerateID("", "pr", "owner/repo", 1, []string{"approved"}, nil, 0, nil)
 		if len(id) != 8 {
 			t.Errorf("expected 8 char ID, got %d: %s", len(id), id)
 		}
 	})
 
 	t.Run("different with until", func(t *testing.T) {
-		id1 := GenerateID("pr", "owner/repo", 1, []string{"commented"}, nil, 0, nil)
-		id2 := GenerateID("pr", "owner/repo", 1, []string{"commented"}, []string{"closed"}, 0, nil)
+		id1 := GenerateID("", "pr", "owner/repo", 1, []string{"commented"}, nil, 0, nil)
+		id2 := GenerateID("", "pr", "owner/repo", 1, []string{"commented"}, []string{"closed"}, 0, nil)
 		if id1 == id2 {
 			t.Errorf("expected different IDs when until differs")
 		}
 	})
 
 	t.Run("different with maxCount", func(t *testing.T) {
-		id1 := GenerateID("pr", "owner/repo", 1, []string{"commented"}, []string{"closed"}, 0, nil)
-		id2 := GenerateID("pr", "owner/repo", 1, []string{"commented"}, []string{"closed"}, 3, nil)
+		id1 := GenerateID("", "pr", "owner/repo", 1, []string{"commented"}, []string{"closed"}, 0, nil)
+		id2 := GenerateID("", "pr", "owner/repo", 1, []string{"commented"}, []string{"closed"}, 3, nil)
 		if id1 == id2 {
 			t.Errorf("expected different IDs when maxCount differs")
 		}
 	})
 
 	t.Run("until order independent", func(t *testing.T) {
-		id1 := GenerateID("pr", "owner/repo", 1, []string{"commented"}, []string{"closed", "merged"}, 0, nil)
-		id2 := GenerateID("pr", "owner/repo", 1, []string{"commented"}, []string{"merged", "closed"}, 0, nil)
+		id1 := GenerateID("", "pr", "owner/repo", 1, []string{"commented"}, []string{"closed", "merged"}, 0, nil)
+		id2 := GenerateID("", "pr", "owner/repo", 1, []string{"commented"}, []string{"merged", "closed"}, 0, nil)
 		if id1 != id2 {
 			t.Errorf("expected same ID regardless of until order, got %s and %s", id1, id2)
 		}
@@ -260,5 +260,43 @@ func TestSplitRepo(t *testing.T) {
 				t.Errorf("SplitRepo(%q) = (%q, %q), want (%q, %q)", tt.input, owner, repo, tt.wantOwner, tt.wantRepo)
 			}
 		})
+	}
+}
+
+func TestGenerateIDHost(t *testing.T) {
+	base := GenerateID("", "pr", "owner/repo", 1, []string{"approved"}, nil, 0, nil)
+	if got := GenerateID("github.com", "pr", "owner/repo", 1, []string{"approved"}, nil, 0, nil); got != base {
+		t.Errorf("github.com host should keep legacy ID: got %s, want %s", got, base)
+	}
+	if got := GenerateID("GitHub.com", "pr", "owner/repo", 1, []string{"approved"}, nil, 0, nil); got != base {
+		t.Errorf("host should be case-insensitive: got %s, want %s", got, base)
+	}
+	ghe := GenerateID("ghe.example.com", "pr", "owner/repo", 1, []string{"approved"}, nil, 0, nil)
+	if ghe == base {
+		t.Errorf("GHE host should produce a different ID than github.com")
+	}
+}
+
+func TestLabelHost(t *testing.T) {
+	tests := []struct {
+		rule *WatchRule
+		want string
+	}{
+		{&WatchRule{Type: "pr", Repo: "owner/repo", Number: 1}, "pr owner/repo#1"},
+		{&WatchRule{Type: "pr", Host: "github.com", Repo: "owner/repo", Number: 1}, "pr owner/repo#1"},
+		{&WatchRule{Type: "pr", Host: "ghe.example.com", Repo: "owner/repo", Number: 1}, "pr ghe.example.com/owner/repo#1"},
+		{&WatchRule{Type: "workflow", Host: "ghe.example.com", Repo: "owner/repo", Number: 9}, "workflow ghe.example.com/owner/repo 9"},
+	}
+	for _, tt := range tests {
+		if got := tt.rule.Label(); got != tt.want {
+			t.Errorf("Label() = %q, want %q", got, tt.want)
+		}
+	}
+}
+
+func TestCloneKeepsHost(t *testing.T) {
+	r := &WatchRule{Host: "ghe.example.com", Repo: "owner/repo"}
+	if got := r.Clone().Host; got != "ghe.example.com" {
+		t.Errorf("Clone().Host = %q", got)
 	}
 }

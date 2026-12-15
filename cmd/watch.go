@@ -14,7 +14,7 @@ import (
 
 // registerWatchFlags registers the common flags shared by all watch subcommands.
 func registerWatchFlags(cmd *cobra.Command, ruleType string) {
-	cmd.Flags().String("repo", "", "Repository (owner/repo)")
+	cmd.Flags().String("repo", "", "Repository ([HOST/]OWNER/REPO)")
 	cmd.Flags().String("url", "", "Override URL for the watch rule")
 	cmd.Flags().Bool("open", false, "Open in browser when condition is met")
 	cmd.Flags().Bool("notify", false, "Send OS notification when condition is met")
@@ -26,18 +26,29 @@ func registerWatchFlags(cmd *cobra.Command, ruleType string) {
 	_ = cmd.Flags().MarkHidden("url")
 }
 
-// resolveRepo returns the repo from the --repo flag, falling back to the
-// current directory's git remote.
-func resolveRepo(cmd *cobra.Command) (string, error) {
-	repo, _ := cmd.Flags().GetString("repo")
-	if repo != "" {
-		return repo, nil
+// resolveRepo returns the host and "owner/repo" of the target repository.
+// The --repo flag accepts "OWNER/REPO" or "HOST/OWNER/REPO" (the same formats
+// as gh's --repo). When the host is omitted, gh's default host (GH_HOST or
+// the only authenticated host) is used. Without --repo, the current
+// directory's git remote is used, including its host.
+func resolveRepo(cmd *cobra.Command) (host, repo string, err error) {
+	var r repository.Repository
+	if v, _ := cmd.Flags().GetString("repo"); v != "" {
+		r, err = repository.Parse(v)
+		if err != nil {
+			return "", "", fmt.Errorf("invalid --repo %q: %w", v, err)
+		}
+	} else {
+		r, err = repository.Current()
+		if err != nil {
+			return "", "", fmt.Errorf("failed to detect repository (use --repo): %w", err)
+		}
 	}
-	r, err := repository.Current()
-	if err != nil {
-		return "", fmt.Errorf("failed to detect repository (use --repo): %w", err)
+	host = rule.NormalizeHost(r.Host)
+	if host == "" {
+		host = rule.DefaultHost
 	}
-	return fmt.Sprintf("%s/%s", r.Owner, r.Name), nil
+	return host, fmt.Sprintf("%s/%s", r.Owner, r.Name), nil
 }
 
 // parseWatchFlags reads and validates the common watch flags from the command.
@@ -81,14 +92,17 @@ func parseWatchFlags(cmd *cobra.Command, conditionFlags []string) (conditions []
 
 // buildWatchURL returns the URL for a watch rule. If --url is set (e.g. from
 // a GitHub URL argument), it is used as-is. Otherwise the URL is constructed
-// from the repo and number assuming github.com.
-func buildWatchURL(cmd *cobra.Command, ruleType, repo string, number int) string {
+// from the host, repo and number.
+func buildWatchURL(cmd *cobra.Command, ruleType, host, repo string, number int) string {
 	if u, _ := cmd.Flags().GetString("url"); u != "" {
 		return u
 	}
+	if host == "" {
+		host = rule.DefaultHost
+	}
 	owner, repoName := rule.SplitRepo(repo)
 	if ruleType == "workflow" {
-		return fmt.Sprintf("https://github.com/%s/%s/actions/runs/%d", owner, repoName, number)
+		return fmt.Sprintf("https://%s/%s/%s/actions/runs/%d", host, owner, repoName, number)
 	}
 	var pathSegment string
 	switch ruleType {
@@ -99,13 +113,13 @@ func buildWatchURL(cmd *cobra.Command, ruleType, repo string, number int) string
 	case "discussion":
 		pathSegment = "discussions"
 	}
-	return fmt.Sprintf("https://github.com/%s/%s/%s/%d", owner, repoName, pathSegment, number)
+	return fmt.Sprintf("https://%s/%s/%s/%s/%d", host, owner, repoName, pathSegment, number)
 }
 
 // addWatchRule builds a WatchRule, registers it with the server, and prints
 // a confirmation message.
 func addWatchRule(cmd *cobra.Command, ruleType string, number int, conditionFlags []string) error {
-	repo, err := resolveRepo(cmd)
+	host, repo, err := resolveRepo(cmd)
 	if err != nil {
 		return err
 	}
@@ -124,12 +138,13 @@ func addWatchRule(cmd *cobra.Command, ruleType string, number int, conditionFlag
 		}
 	}
 
-	url := buildWatchURL(cmd, ruleType, repo, number)
+	url := buildWatchURL(cmd, ruleType, host, repo, number)
 
-	id := rule.GenerateID(ruleType, repo, number, conditions, until, count, ignoreUsers)
+	id := rule.GenerateID(host, ruleType, repo, number, conditions, until, count, ignoreUsers)
 	wr := &rule.WatchRule{
 		ID:          id,
 		Type:        ruleType,
+		Host:        host,
 		Repo:        repo,
 		Number:      number,
 		Conditions:  conditions,
@@ -152,6 +167,11 @@ func addWatchRule(cmd *cobra.Command, ruleType string, number int, conditionFlag
 		return fmt.Errorf("failed to add rule: %w", err)
 	}
 
+	displayRepo := repo
+	if !rule.IsDefaultHost(host) {
+		displayRepo = host + "/" + repo
+	}
+
 	var typeLabel string
 	switch ruleType {
 	case "pr":
@@ -172,9 +192,9 @@ func addWatchRule(cmd *cobra.Command, ruleType string, number int, conditionFlag
 		actionSuffix = fmt.Sprintf(" (actions: %s)", strings.Join(actions, ", "))
 	}
 	if ruleType == "workflow" {
-		fmt.Printf("Watching %s %d on %s for: %s (interval: %s)%s\n", typeLabel, number, repo, strings.Join(conditions, ", "), intervalStr, actionSuffix)
+		fmt.Printf("Watching %s %d on %s for: %s (interval: %s)%s\n", typeLabel, number, displayRepo, strings.Join(conditions, ", "), intervalStr, actionSuffix)
 	} else {
-		fmt.Printf("Watching %s #%d on %s for: %s (interval: %s)%s\n", typeLabel, number, repo, strings.Join(conditions, ", "), intervalStr, actionSuffix)
+		fmt.Printf("Watching %s #%d on %s for: %s (interval: %s)%s\n", typeLabel, number, displayRepo, strings.Join(conditions, ", "), intervalStr, actionSuffix)
 	}
 	return nil
 }

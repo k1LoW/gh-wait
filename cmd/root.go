@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/k1LoW/gh-wait/internal/client"
+	"github.com/k1LoW/gh-wait/internal/rule"
 	"github.com/k1LoW/gh-wait/internal/server"
 	"github.com/k1LoW/gh-wait/version"
 	"github.com/spf13/cobra"
@@ -149,6 +150,11 @@ func transformURLArgs(args []string) ([]string, bool) {
 		subcommand, repo, number, normalizedURL, ok := parseGitHubURL(a)
 		if !ok {
 			continue
+		}
+		// For hosts other than github.com (GitHub Enterprise), pass the host
+		// via --repo HOST/OWNER/REPO so the rule targets that host's API.
+		if u, err := url.Parse(normalizedURL); err == nil && !rule.IsDefaultHost(u.Host) {
+			repo = rule.NormalizeHost(u.Host) + "/" + repo
 		}
 		newArgs := make([]string, 0, len(args)+5)
 		newArgs = append(newArgs, args[:i]...)
