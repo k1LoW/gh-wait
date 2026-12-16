@@ -17,7 +17,7 @@ import (
 type WatchRule struct {
 	ID              string            `json:"id"`
 	Type            string            `json:"type"`           // "pr", "issue", "discussion", "workflow"
-	Host            string            `json:"host,omitempty"` // GitHub host (e.g. "github.com", "ghe.example.com"); empty means the server's default host
+	Host            string            `json:"host,omitempty"` // GitHub host (e.g. "github.com", "ghe.example.com"); empty only in state saved before host support, see ResolveHost
 	Repo            string            `json:"repo"`           // "owner/repo"
 	Number          int               `json:"number"`
 	Conditions      []string          `json:"conditions"`        // OR evaluation
@@ -132,11 +132,27 @@ func NormalizeHost(host string) string {
 }
 
 // IsDefaultHost reports whether host refers to github.com. An empty host
-// is treated as github.com for ID and label purposes so that rules created
-// before host support keep the same identity.
+// counts as github.com.
 func IsDefaultHost(host string) bool {
 	h := NormalizeHost(host)
 	return h == "" || h == DefaultHost
+}
+
+// ResolveHost fills in the host of a rule saved before host support, which
+// was checked against defaultHost, and regenerates its ID from that host. It
+// reports whether the rule changed. The ID of a github.com rule stays the
+// same; a rule on an Enterprise default host gets the ID that registering
+// the same target with its host produces.
+func (r *WatchRule) ResolveHost(defaultHost string) bool {
+	if r.Host != "" {
+		return false
+	}
+	r.Host = NormalizeHost(defaultHost)
+	if r.Host == "" {
+		r.Host = DefaultHost
+	}
+	r.ID = GenerateID(r.Host, r.Type, r.Repo, r.Number, r.Conditions, r.Until, r.MaxCount, r.IgnoreUsers)
+	return true
 }
 
 // GenerateID returns a deterministic ID for a rule. The host is included in

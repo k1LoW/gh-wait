@@ -300,3 +300,50 @@ func TestCloneKeepsHost(t *testing.T) {
 		t.Errorf("Clone().Host = %q", got)
 	}
 }
+
+func TestResolveHost(t *testing.T) {
+	legacyID := GenerateID("", "pr", "owner/repo", 1, []string{"approved"}, nil, 0, nil)
+	newLegacy := func() *WatchRule {
+		return &WatchRule{ID: legacyID, Type: "pr", Repo: "owner/repo", Number: 1, Conditions: []string{"approved"}}
+	}
+
+	t.Run("github.com default keeps the ID", func(t *testing.T) {
+		r := newLegacy()
+		if !r.ResolveHost("github.com") {
+			t.Fatal("expected the rule to change")
+		}
+		if r.Host != "github.com" || r.ID != legacyID {
+			t.Errorf("got host %q id %s, want github.com %s", r.Host, r.ID, legacyID)
+		}
+	})
+
+	t.Run("empty default means github.com", func(t *testing.T) {
+		r := newLegacy()
+		r.ResolveHost("")
+		if r.Host != "github.com" || r.ID != legacyID {
+			t.Errorf("got host %q id %s, want github.com %s", r.Host, r.ID, legacyID)
+		}
+	})
+
+	t.Run("Enterprise default matches a rule registered with the host", func(t *testing.T) {
+		r := newLegacy()
+		r.ResolveHost("GHE.example.com")
+		want := GenerateID("ghe.example.com", "pr", "owner/repo", 1, []string{"approved"}, nil, 0, nil)
+		if r.Host != "ghe.example.com" || r.ID != want {
+			t.Errorf("got host %q id %s, want ghe.example.com %s", r.Host, r.ID, want)
+		}
+		if r.Label() != "pr ghe.example.com/owner/repo#1" {
+			t.Errorf("Label() = %q", r.Label())
+		}
+	})
+
+	t.Run("rule with a host is left alone", func(t *testing.T) {
+		r := &WatchRule{ID: "keep", Host: "github.com", Type: "pr", Repo: "owner/repo", Number: 1}
+		if r.ResolveHost("ghe.example.com") {
+			t.Error("expected no change")
+		}
+		if r.Host != "github.com" || r.ID != "keep" {
+			t.Errorf("got host %q id %s", r.Host, r.ID)
+		}
+	})
+}

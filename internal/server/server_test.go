@@ -846,3 +846,51 @@ func TestCheckRulesSelfFilteredUntilSkipsAction(t *testing.T) {
 		t.Error("expected rule to be removed in until-only self-filtered")
 	}
 }
+
+func TestStateResolveHosts(t *testing.T) {
+	cond := []string{"approved"}
+	legacyID := rule.GenerateID("", "pr", "o/r", 1, cond, nil, 0, nil)
+	gheID := rule.GenerateID("ghe.example.com", "pr", "o/r", 1, cond, nil, 0, nil)
+
+	// A state file can hold a legacy rule (no host, checked against the
+	// Enterprise default host) next to rules registered with a host, one of
+	// them on github.com with the same legacy-style ID.
+	s := NewState(0)
+	s.rules = []*rule.WatchRule{
+		{ID: legacyID, Type: "pr", Repo: "o/r", Number: 1, Conditions: cond, Status: "watching"},
+		{ID: gheID, Host: "ghe.example.com", Type: "pr", Repo: "o/r", Number: 1, Conditions: cond, Actions: []string{"open"}, Status: "watching"},
+		{ID: legacyID + "x", Host: "github.com", Type: "issue", Repo: "o/r", Number: 1, Conditions: cond, Status: "watching"},
+	}
+
+	s.resolveHosts("ghe.example.com")
+
+	rules := s.Rules()
+	if len(rules) != 2 {
+		t.Fatalf("expected the legacy rule to merge with the GHE rule, got %d rules", len(rules))
+	}
+	if r := rules[0]; r.ID != gheID || r.Host != "ghe.example.com" || len(r.Actions) != 1 {
+		t.Errorf("expected the later GHE rule to win under ID %s, got %+v", gheID, r)
+	}
+	if r := rules[1]; r.ID != legacyID+"x" || r.Host != "github.com" {
+		t.Errorf("rule with a host should be untouched, got %+v", r)
+	}
+	select {
+	case <-s.backupCh:
+	default:
+		t.Error("expected resolved rules to be saved")
+	}
+}
+
+func TestStateResolveHostsUnchanged(t *testing.T) {
+	s := NewState(0)
+	s.AddRule(&rule.WatchRule{ID: "abc", Host: "github.com", Type: "pr", Status: "watching"})
+	<-s.backupCh
+
+	s.resolveHosts("ghe.example.com")
+
+	select {
+	case <-s.backupCh:
+		t.Error("nothing changed, so nothing should be saved")
+	default:
+	}
+}
