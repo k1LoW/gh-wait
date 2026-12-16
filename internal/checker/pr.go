@@ -123,7 +123,7 @@ func (c *PRChecker) checkCIFinished(ctx context.Context, owner, repo string, num
 		return false, sha, nil
 	}
 
-	opts := &github.ListCheckRunsOptions{ListOptions: github.ListOptions{PerPage: 100}}
+	opts := &github.ListCheckRunsOptions{PerPage: 100}
 	for {
 		checkRuns, resp, err := c.client.Checks.ListCheckRunsForRef(ctx, owner, repo, sha, opts)
 		if err != nil {
@@ -167,7 +167,7 @@ func (c *PRChecker) checkCIFailed(ctx context.Context, owner, repo string, numbe
 		}
 	}
 
-	opts := &github.ListCheckRunsOptions{ListOptions: github.ListOptions{PerPage: 100}}
+	opts := &github.ListCheckRunsOptions{PerPage: 100}
 	for {
 		checkRuns, resp, err := c.client.Checks.ListCheckRunsForRef(ctx, owner, repo, sha, opts)
 		if err != nil {
@@ -200,8 +200,8 @@ func (c *PRChecker) checkCommented(ctx context.Context, owner, repo string, r *r
 	anySelfFiltered := issueSelfFiltered
 
 	reviewOpts := &github.PullRequestListCommentsOptions{
-		Since:       since,
-		ListOptions: github.ListOptions{PerPage: 100},
+		Since:   since,
+		PerPage: 100,
 	}
 	for {
 		reviewComments, resp, err := c.client.PullRequests.ListComments(ctx, owner, repo, r.Number, reviewOpts)
