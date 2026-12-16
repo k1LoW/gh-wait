@@ -448,3 +448,14 @@ func TestClientConfigActionsTenancyHost(t *testing.T) {
 		t.Errorf("got (%q, %q, %q)", token, v3, v4)
 	}
 }
+
+func TestActionsHostDoesNotAliasGHESAPISubdomain(t *testing.T) {
+	t.Setenv("GITHUB_API_URL", "https://api.ghes.example.com/api/v3")
+	if actionsHost("ghes.example.com") {
+		t.Error("api.ghes.example.com is a different GHES host from ghes.example.com")
+	}
+	t.Setenv("GITHUB_API_URL", "https://api.tenant.ghe.com")
+	if !actionsHost("tenant.ghe.com") {
+		t.Error("api.tenant.ghe.com is the API host of tenant.ghe.com")
+	}
+}

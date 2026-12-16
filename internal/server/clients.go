@@ -158,7 +158,9 @@ func actionsHost(host string) bool {
 	if rule.IsDefaultHost(h) {
 		return false
 	}
-	return h == host || strings.TrimPrefix(h, "api.") == host
+	// Only *.ghe.com serves its API from an api. subdomain; on GHES
+	// api.<host> is a different host.
+	return h == host || (auth.IsTenancy(host) && h == "api."+host)
 }
 
 // selfFilterUnsupported reports whether a failed lookup of the authenticated
