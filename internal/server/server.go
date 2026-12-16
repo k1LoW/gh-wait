@@ -478,8 +478,8 @@ func Run(ctx context.Context, addr string, port int) error {
 	// to github.com.
 	defaultHost, _ := auth.DefaultHost()
 	state.resolveHosts(defaultHost)
-	checkers := newCheckerPool(defaultHost, newGitHubCheckerSet)
-	if _, err := checkers.set(ctx, checkers.defaultHost); err != nil {
+	checkers := newCheckerPool(ctx, defaultHost, newGitHubCheckerSet)
+	if _, err := checkers.set(checkers.defaultHost); err != nil {
 		slog.Warn("failed to initialize GitHub client for default host", "host", checkers.defaultHost, "error", err)
 	}
 	actions := map[string]action.Action{
@@ -637,7 +637,7 @@ func (s *State) checkSingleRule(ctx context.Context, id string) {
 	if s.checkers == nil {
 		return
 	}
-	c, err := s.checkers.checkerFor(ctx, r)
+	c, err := s.checkers.checkerFor(r)
 	if err != nil {
 		slog.Error("failed to get checker", "rule_id", r.ID, "host", s.checkers.hostFor(r), "error", err)
 		return
