@@ -474,6 +474,11 @@ func Run(ctx context.Context, addr string, port int) error {
 		slog.Warn("failed to load state", "error", err)
 	}
 
+	// Created before the checker pool so that shutdown also cancels the
+	// pool's shared host initialization.
+	ctx, cancel := donegroup.WithCancel(ctx)
+	defer cancel()
+
 	// GitHub clients and checkers are created per host on first use. The
 	// default host is GH_HOST or gh's only authenticated host, falling back
 	// to github.com.
@@ -495,9 +500,6 @@ func Run(ctx context.Context, addr string, port int) error {
 		Handler:           handler,
 		ReadHeaderTimeout: 10 * time.Second,
 	}
-
-	ctx, cancel := donegroup.WithCancel(ctx)
-	defer cancel()
 
 	// Backup loop
 	donegroup.Go(ctx, func() error {
