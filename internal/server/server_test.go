@@ -846,3 +846,71 @@ func TestCheckRulesSelfFilteredUntilSkipsAction(t *testing.T) {
 		t.Error("expected rule to be removed in until-only self-filtered")
 	}
 }
+
+func TestStateResolveHosts(t *testing.T) {
+	cond := []string{"approved"}
+	githubID := rule.GenerateID("", "pr", "o/r", 1, cond, nil, 0, nil)
+	gheID := rule.GenerateID("ghe.example.com", "pr", "o/r", 1, cond, nil, 0, nil)
+
+	// Rules written by a server without host support all carry the same
+	// ID for the github.com and GHE targets, so one of them survives only
+	// if the GHE one moves to the ID that includes its host.
+	s := NewState(0)
+	s.rules = []*rule.WatchRule{
+		{ID: githubID, Type: "pr", Repo: "o/r", Number: 1, Conditions: cond, Actions: []string{"open"}, URL: "https://github.com/o/r/pull/1", Status: "watching"},
+		{ID: githubID, Type: "pr", Repo: "o/r", Number: 1, Conditions: cond, Actions: []string{"notify"}, URL: "https://ghe.example.com/o/r/pull/1", Status: "watching"},
+		{ID: "3b7279be", Type: "issue", Repo: "o/r", Number: 1, Conditions: cond, URL: "https://github.com/o/r/issues/1", Status: "watching"},
+	}
+
+	s.resolveHosts()
+
+	rules := s.Rules()
+	if len(rules) != 3 {
+		t.Fatalf("expected all rules to survive, got %d", len(rules))
+	}
+	if r := rules[0]; r.ID != githubID || r.Host != "" || r.Actions[0] != "open" {
+		t.Errorf("github.com rule should be untouched, got %+v", r)
+	}
+	if r := rules[1]; r.ID != gheID || r.Host != "ghe.example.com" || r.Actions[0] != "notify" {
+		t.Errorf("expected the GHE rule under ID %s, got %+v", gheID, r)
+	}
+	if r := rules[2]; r.ID != "3b7279be" {
+		t.Errorf("stored ID should be kept, got %+v", r)
+	}
+	select {
+	case <-s.backupCh:
+	default:
+		t.Error("expected resolved rules to be saved")
+	}
+}
+
+func TestHandleAddRuleResolvesHostFromURL(t *testing.T) {
+	s := NewState(0)
+	h := NewHandler(s)
+	body := `{"id":"aaaa0001","type":"pr","repo":"o/r","number":1,"url":"https://ghe.example.com/o/r/pull/1","status":"watching"}`
+	req := httptest.NewRequest(http.MethodPost, "/_/api/rules", strings.NewReader(body))
+	req.Header.Set("Content-Type", "application/json")
+	w := httptest.NewRecorder()
+	h.ServeHTTP(w, req)
+	if w.Code != http.StatusCreated {
+		t.Fatalf("status = %d: %s", w.Code, w.Body.String())
+	}
+	rules := s.Rules()
+	if len(rules) != 1 || rules[0].Host != "ghe.example.com" {
+		t.Errorf("expected the host to come from the URL, got %+v", rules)
+	}
+}
+
+func TestStateResolveHostsUnchanged(t *testing.T) {
+	s := NewState(0)
+	s.AddRule(&rule.WatchRule{ID: "abc", Host: "github.com", Type: "pr", Status: "watching"})
+	<-s.backupCh
+
+	s.resolveHosts()
+
+	select {
+	case <-s.backupCh:
+		t.Error("nothing changed, so nothing should be saved")
+	default:
+	}
+}

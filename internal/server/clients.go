@@ -2,11 +2,17 @@ package server
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
+	"net/http"
+	"net/url"
+	"os"
+	"strings"
 	"sync"
 
 	"github.com/cli/go-gh/v2/pkg/auth"
+	"github.com/google/go-github/v83/github"
 	"github.com/k1LoW/gh-wait/internal/checker"
 	"github.com/k1LoW/gh-wait/internal/rule"
 	factory "github.com/k1LoW/go-github-client/v83/factory"
@@ -20,16 +26,27 @@ type checkerSet map[string]checker.Checker
 // single server can watch rules on github.com and GitHub Enterprise hosts at
 // the same time.
 type checkerPool struct {
+	// ctx outlives any single rule, so removing the rule whose check first
+	// needs a host does not fail the set other rules share.
+	ctx         context.Context
 	mu          sync.Mutex
 	defaultHost string
-	sets        map[string]checkerSet
+	hosts       map[string]*hostCheckers
 	newSet      func(ctx context.Context, host string, isDefault bool) (checkerSet, error)
 }
 
-func newCheckerPool(defaultHost string, newSet func(ctx context.Context, host string, isDefault bool) (checkerSet, error)) *checkerPool {
+// hostCheckers holds the checkerSet of one host. Its own lock lets a slow
+// host build its set without blocking checks on other hosts.
+type hostCheckers struct {
+	mu  sync.Mutex
+	set checkerSet
+}
+
+func newCheckerPool(ctx context.Context, defaultHost string, newSet func(ctx context.Context, host string, isDefault bool) (checkerSet, error)) *checkerPool {
 	return &checkerPool{
+		ctx:         ctx,
 		defaultHost: rule.NormalizeHost(defaultHost),
-		sets:        make(map[string]checkerSet),
+		hosts:       make(map[string]*hostCheckers),
 		newSet:      newSet,
 	}
 }
@@ -45,24 +62,31 @@ func (p *checkerPool) hostFor(r *rule.WatchRule) string {
 
 // set returns the checkerSet for host, creating it on first use. Failures
 // are not cached, so a later check retries (e.g. after `gh auth login`).
-func (p *checkerPool) set(ctx context.Context, host string) (checkerSet, error) {
+func (p *checkerPool) set(host string) (checkerSet, error) {
 	p.mu.Lock()
-	defer p.mu.Unlock()
-	if s, ok := p.sets[host]; ok {
-		return s, nil
+	h, ok := p.hosts[host]
+	if !ok {
+		h = &hostCheckers{}
+		p.hosts[host] = h
 	}
-	s, err := p.newSet(ctx, host, host == p.defaultHost)
+	p.mu.Unlock()
+
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.set != nil {
+		return h.set, nil
+	}
+	s, err := p.newSet(p.ctx, host, host == p.defaultHost)
 	if err != nil {
 		return nil, err
 	}
-	p.sets[host] = s
+	h.set = s
 	return s, nil
 }
 
 // checkerFor returns the checker for the rule's type on the rule's host.
-func (p *checkerPool) checkerFor(ctx context.Context, r *rule.WatchRule) (checker.Checker, error) {
-	host := p.hostFor(r)
-	s, err := p.set(ctx, host)
+func (p *checkerPool) checkerFor(r *rule.WatchRule) (checker.Checker, error) {
+	s, err := p.set(p.hostFor(r))
 	if err != nil {
 		return nil, err
 	}
@@ -87,24 +111,101 @@ func apiEndpoints(host string) (v3ep, v4ep string) {
 	}
 }
 
-// newGitHubCheckerSet builds the checkers for host using the credentials gh
-// has for it. The default host keeps using go-github-client's environment
-// resolution (GH_HOST, GITHUB_API_URL, GitHub App credentials, ...).
-func newGitHubCheckerSet(ctx context.Context, host string, isDefault bool) (checkerSet, error) {
-	var (
-		opts []factory.Option
-		v4ep string
-	)
+// clientConfig returns the token and API endpoints for host. The token may
+// be empty only for the default host, where go-github-client then falls back
+// to GitHub App credentials.
+func clientConfig(host string, isDefault bool) (token, v3ep, v4ep string, err error) {
 	if isDefault {
-		_, _, _, v4ep = factory.GetTokenAndEndpoints()
+		// go-github-client resolves only gh's default host, and for
+		// github.com it also honors GITHUB_API_URL and GITHUB_GRAPHQL_URL.
+		_, v3ep, _, v4ep = factory.GetTokenAndEndpoints()
 	} else {
-		token, _ := auth.TokenForHost(host)
-		if token == "" {
-			return nil, fmt.Errorf("no credentials found for %s (run `gh auth login --hostname %s`)", host, host)
-		}
-		var v3ep string
 		v3ep, v4ep = apiEndpoints(host)
-		opts = append(opts, factory.Token(token), factory.Endpoint(v3ep))
+	}
+	token, _ = auth.TokenForHost(host)
+	if actionsHost(host) {
+		// On GitHub Actions the runner's GitHub Enterprise host is configured
+		// by GITHUB_API_URL and GITHUB_TOKEN rather than by gh's own config.
+		// Read the variables directly: go-github-client ignores them unless
+		// its own default host is github.com.
+		v3ep = strings.TrimSuffix(os.Getenv("GITHUB_API_URL"), "/")
+		if gql := os.Getenv("GITHUB_GRAPHQL_URL"); gql != "" {
+			v4ep = strings.TrimSuffix(gql, "/")
+		}
+		if token == "" {
+			token = os.Getenv("GITHUB_TOKEN")
+		}
+	}
+	if token == "" && !isDefault {
+		return "", "", "", fmt.Errorf("no credentials found for %s (run `gh auth login --hostname %s`)", host, host)
+	}
+	return token, v3ep, v4ep, nil
+}
+
+// actionsHost reports whether host is the GitHub Enterprise host that
+// GITHUB_API_URL points to.
+func actionsHost(host string) bool {
+	api := os.Getenv("GITHUB_API_URL")
+	if api == "" {
+		return false
+	}
+	u, err := url.Parse(api)
+	if err != nil || u.Host == "" {
+		return false
+	}
+	h := strings.ToLower(u.Host)
+	if rule.IsDefaultHost(h) {
+		return false
+	}
+	// Only *.ghe.com serves its API from an api. subdomain; on GHES
+	// api.<host> is a different host.
+	return h == host || (auth.IsTenancy(host) && h == "api."+host)
+}
+
+// selfFilterUnsupported reports whether a failed lookup of the authenticated
+// user will keep failing, as it does for GitHub App installation tokens
+// (403 or 404 that GitHub itself sent). Anything else is worth retrying
+// before giving up self-filtering for a host: 401 (caching would keep the
+// rejected token until restart, even after `gh auth login`), 5xx, and 4xx
+// that gateways and proxies in front of GitHub Enterprise Server return
+// (408, 407, 429, or a 403 without a GitHub error message).
+func selfFilterUnsupported(err error) bool {
+	var er *github.ErrorResponse
+	if !errors.As(err, &er) || er.Response == nil {
+		return false
+	}
+	switch er.Response.StatusCode {
+	case http.StatusForbidden, http.StatusNotFound:
+		if er.Message == "" {
+			return false
+		}
+		// A JSON body alone does not prove the answer came from GitHub: a
+		// gateway can return {"message":"Forbidden"} during an outage. The
+		// request ID header proves the origin, and the known installation
+		// token message is trusted even if a gateway strips headers, because
+		// wrongly retrying it would fail every check on the host.
+		return er.Response.Header.Get(github.HeaderRequestID) != "" ||
+			er.Message == "Resource not accessible by integration"
+	}
+	return false
+}
+
+// newGitHubCheckerSet builds the checkers for host using the credentials gh
+// has for it.
+func newGitHubCheckerSet(ctx context.Context, host string, isDefault bool) (checkerSet, error) {
+	token, v3ep, v4ep, err := clientConfig(host, isDefault)
+	if err != nil {
+		return nil, err
+	}
+	return buildCheckerSet(ctx, host, token, v3ep, v4ep)
+}
+
+// buildCheckerSet builds the checkers for host from explicit credentials and
+// endpoints.
+func buildCheckerSet(ctx context.Context, host, token, v3ep, v4ep string) (checkerSet, error) {
+	opts := []factory.Option{factory.Endpoint(v3ep)}
+	if token != "" {
+		opts = append(opts, factory.Token(token))
 	}
 
 	ghClient, err := factory.NewGithubClient(opts...)
@@ -117,8 +218,10 @@ func newGitHubCheckerSet(ctx context.Context, host string, isDefault bool) (chec
 	if u, _, err := ghClient.Users.Get(ctx, ""); err == nil {
 		currentUser = u.GetLogin()
 		slog.Info("authenticated user", "host", host, "login", currentUser)
-	} else {
+	} else if selfFilterUnsupported(err) {
 		slog.Warn("failed to get authenticated user, self-filtering disabled", "host", host, "error", err)
+	} else {
+		return nil, fmt.Errorf("failed to get authenticated user for %s: %w", host, err)
 	}
 
 	var v4Client *githubv4.Client

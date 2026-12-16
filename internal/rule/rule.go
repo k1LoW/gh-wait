@@ -4,6 +4,7 @@ import (
 	"crypto/sha256"
 	"fmt"
 	"maps"
+	"net/url"
 	"regexp"
 	"slices"
 	"sort"
@@ -17,7 +18,7 @@ import (
 type WatchRule struct {
 	ID              string            `json:"id"`
 	Type            string            `json:"type"`           // "pr", "issue", "discussion", "workflow"
-	Host            string            `json:"host,omitempty"` // GitHub host (e.g. "github.com", "ghe.example.com"); empty means the server's default host
+	Host            string            `json:"host,omitempty"` // GitHub host (e.g. "github.com", "ghe.example.com"); empty only in state saved before host support, see ResolveHost
 	Repo            string            `json:"repo"`           // "owner/repo"
 	Number          int               `json:"number"`
 	Conditions      []string          `json:"conditions"`        // OR evaluation
@@ -132,11 +133,33 @@ func NormalizeHost(host string) string {
 }
 
 // IsDefaultHost reports whether host refers to github.com. An empty host
-// is treated as github.com for ID and label purposes so that rules created
-// before host support keep the same identity.
+// counts as github.com.
 func IsDefaultHost(host string) bool {
 	h := NormalizeHost(host)
 	return h == "" || h == DefaultHost
+}
+
+// ResolveHost fills in the host of a rule saved without one, from its URL,
+// and regenerates its ID to include that host. It reports whether the rule
+// changed. A rule whose URL is on github.com or unusable keeps an empty host
+// and its ID: before host support such a rule was checked against whatever
+// the server's default host was at the time, which is not known here, so it
+// is resolved at check time instead of being pinned to a transient GH_HOST.
+func (r *WatchRule) ResolveHost() bool {
+	if r.Host != "" {
+		return false
+	}
+	u, err := url.Parse(r.URL)
+	if err != nil {
+		return false
+	}
+	host := NormalizeHost(u.Host)
+	if IsDefaultHost(host) {
+		return false
+	}
+	r.Host = host
+	r.ID = GenerateID(r.Host, r.Type, r.Repo, r.Number, r.Conditions, r.Until, r.MaxCount, r.IgnoreUsers)
+	return true
 }
 
 // GenerateID returns a deterministic ID for a rule. The host is included in

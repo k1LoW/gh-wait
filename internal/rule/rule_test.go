@@ -300,3 +300,61 @@ func TestCloneKeepsHost(t *testing.T) {
 		t.Errorf("Clone().Host = %q", got)
 	}
 }
+
+func TestResolveHost(t *testing.T) {
+	cond := []string{"approved"}
+	legacyID := GenerateID("", "pr", "owner/repo", 1, cond, nil, 0, nil)
+	newLegacy := func(url string) *WatchRule {
+		return &WatchRule{ID: legacyID, Type: "pr", Repo: "owner/repo", Number: 1, Conditions: cond, URL: url}
+	}
+
+	t.Run("github.com URL keeps an empty host and the ID", func(t *testing.T) {
+		r := newLegacy("https://github.com/owner/repo/pull/1")
+		if r.ResolveHost() {
+			t.Error("expected no change")
+		}
+		if r.Host != "" || r.ID != legacyID {
+			t.Errorf("got host %q id %s, want empty %s", r.Host, r.ID, legacyID)
+		}
+	})
+
+	t.Run("a stored ID from an older formula is kept", func(t *testing.T) {
+		r := newLegacy("https://github.com/owner/repo/pull/1")
+		r.ID = "3b7279be"
+		r.ResolveHost()
+		if r.ID != "3b7279be" {
+			t.Errorf("ID = %s", r.ID)
+		}
+	})
+
+	t.Run("no URL keeps an empty host", func(t *testing.T) {
+		r := newLegacy("")
+		if r.ResolveHost() || r.Host != "" || r.ID != legacyID {
+			t.Errorf("got host %q id %s", r.Host, r.ID)
+		}
+	})
+
+	t.Run("Enterprise URL matches a rule registered with the host", func(t *testing.T) {
+		r := newLegacy("https://GHE.example.com/owner/repo/pull/1")
+		if !r.ResolveHost() {
+			t.Fatal("expected the rule to change")
+		}
+		want := GenerateID("ghe.example.com", "pr", "owner/repo", 1, cond, nil, 0, nil)
+		if r.Host != "ghe.example.com" || r.ID != want {
+			t.Errorf("got host %q id %s, want ghe.example.com %s", r.Host, r.ID, want)
+		}
+		if r.Label() != "pr ghe.example.com/owner/repo#1" {
+			t.Errorf("Label() = %q", r.Label())
+		}
+	})
+
+	t.Run("rule with a host is left alone", func(t *testing.T) {
+		r := &WatchRule{ID: "keep", Host: "github.com", Type: "pr", Repo: "owner/repo", Number: 1, URL: "https://ghe.example.com/owner/repo/pull/1"}
+		if r.ResolveHost() {
+			t.Error("expected no change")
+		}
+		if r.Host != "github.com" || r.ID != "keep" {
+			t.Errorf("got host %q id %s", r.Host, r.ID)
+		}
+	})
+}

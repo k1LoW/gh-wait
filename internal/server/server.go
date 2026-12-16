@@ -275,6 +275,33 @@ func (s *State) Load() error {
 	return nil
 }
 
+// resolveHosts gives rules saved without a host the host of their URL, so
+// their ID and label match the host. Rules that end up with the same ID are
+// merged, keeping the later one as AddRule does.
+func (s *State) resolveHosts() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	changed := false
+	index := make(map[string]int, len(s.rules))
+	rules := make([]*rule.WatchRule, 0, len(s.rules))
+	for _, r := range s.rules {
+		if r.ResolveHost() {
+			changed = true
+		}
+		if i, ok := index[r.ID]; ok {
+			rules[i] = r
+			changed = true
+			continue
+		}
+		index[r.ID] = len(rules)
+		rules = append(rules, r)
+	}
+	s.rules = rules
+	if changed {
+		s.notifyBackup()
+	}
+}
+
 func (s *State) backupLoop(ctx context.Context) {
 	var timer *time.Timer
 	for {
@@ -390,6 +417,7 @@ func handleAddRule(state *State) http.HandlerFunc {
 			http.Error(w, err.Error(), http.StatusBadRequest)
 			return
 		}
+		wr.ResolveHost()
 		state.AddRule(&wr)
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusCreated)
@@ -446,12 +474,18 @@ func Run(ctx context.Context, addr string, port int) error {
 		slog.Warn("failed to load state", "error", err)
 	}
 
-	// GitHub clients and checkers are created per host on first use.
-	// Rules without a host use the default host (GH_HOST or gh's only
-	// authenticated host, falling back to github.com).
+	// Created before the checker pool so that shutdown also cancels the
+	// pool's shared host initialization.
+	ctx, cancel := donegroup.WithCancel(ctx)
+	defer cancel()
+
+	// GitHub clients and checkers are created per host on first use. The
+	// default host is GH_HOST or gh's only authenticated host, falling back
+	// to github.com.
 	defaultHost, _ := auth.DefaultHost()
-	checkers := newCheckerPool(defaultHost, newGitHubCheckerSet)
-	if _, err := checkers.set(ctx, checkers.defaultHost); err != nil {
+	state.resolveHosts()
+	checkers := newCheckerPool(ctx, defaultHost, newGitHubCheckerSet)
+	if _, err := checkers.set(checkers.defaultHost); err != nil {
 		slog.Warn("failed to initialize GitHub client for default host", "host", checkers.defaultHost, "error", err)
 	}
 	actions := map[string]action.Action{
@@ -466,9 +500,6 @@ func Run(ctx context.Context, addr string, port int) error {
 		Handler:           handler,
 		ReadHeaderTimeout: 10 * time.Second,
 	}
-
-	ctx, cancel := donegroup.WithCancel(ctx)
-	defer cancel()
 
 	// Backup loop
 	donegroup.Go(ctx, func() error {
@@ -609,7 +640,7 @@ func (s *State) checkSingleRule(ctx context.Context, id string) {
 	if s.checkers == nil {
 		return
 	}
-	c, err := s.checkers.checkerFor(ctx, r)
+	c, err := s.checkers.checkerFor(r)
 	if err != nil {
 		slog.Error("failed to get checker", "rule_id", r.ID, "host", s.checkers.hostFor(r), "error", err)
 		return
