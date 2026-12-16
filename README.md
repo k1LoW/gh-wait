@@ -54,6 +54,17 @@ $ gh wait pr 123 --approved --open --interval 5min
 $ gh wait issue 456 --commented --open --interval 1h
 ```
 
+### GitHub Enterprise
+
+GitHub Enterprise Server (and GitHub Enterprise Cloud with data residency, `*.ghe.com`) is supported. The host is taken from the URL, the `--repo HOST/OWNER/REPO` flag, or the current directory's git remote. A single server can watch rules on github.com and Enterprise hosts at the same time, using the credentials `gh` has for each host (`gh auth login --hostname HOST`, or `GH_ENTERPRISE_TOKEN`).
+
+```bash
+$ gh wait https://ghe.example.com/owner/repo/pull/123 --approved --open
+$ gh wait pr 123 --approved --repo ghe.example.com/owner/repo
+```
+
+When `--repo` is given as `OWNER/REPO` without a host, `gh`'s default host is used (`GH_HOST`, or the only host you are logged in to).
+
 ### Continuous Watch
 
 By default, rules are **one-shot** — they trigger once and are removed. Use `--until` and `--count` for continuous watching:
@@ -187,7 +198,7 @@ If `number` is omitted, the PR associated with the current branch is automatical
 
 | Option | Description |
 |--------|-------------|
-| `--repo` | Select another repository using the `OWNER/REPO` format |
+| `--repo` | Select another repository using the `[HOST/]OWNER/REPO` format |
 | `--approved` | Watch for approval |
 | `--merged` | Watch for merge |
 | `--closed` | Watch for close |
@@ -205,7 +216,7 @@ If `number` is omitted, the PR associated with the current branch is automatical
 
 | Option | Description |
 |--------|-------------|
-| `--repo` | Select another repository using the `OWNER/REPO` format |
+| `--repo` | Select another repository using the `[HOST/]OWNER/REPO` format |
 | `--commented` | Watch for new comments |
 | `--closed` | Watch for close |
 | `--open` | Open in browser when condition is met |
@@ -219,7 +230,7 @@ If `number` is omitted, the PR associated with the current branch is automatical
 
 | Option | Description |
 |--------|-------------|
-| `--repo` | Select another repository using the `OWNER/REPO` format |
+| `--repo` | Select another repository using the `[HOST/]OWNER/REPO` format |
 | `--commented` | Watch for new comments |
 | `--closed` | Watch for close |
 | `--answered` | Watch for answer |
@@ -236,7 +247,7 @@ The workflow run ID is required. You can also pass a full workflow run URL direc
 
 | Option | Description |
 |--------|-------------|
-| `--repo` | Select another repository using the `OWNER/REPO` format |
+| `--repo` | Select another repository using the `[HOST/]OWNER/REPO` format |
 | `--completed` | Watch for completion (any conclusion). Default if no condition specified |
 | `--succeeded` | Watch for success |
 | `--failed` | Watch for failure |

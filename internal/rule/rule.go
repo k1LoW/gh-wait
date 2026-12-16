@@ -16,8 +16,9 @@ import (
 
 type WatchRule struct {
 	ID              string            `json:"id"`
-	Type            string            `json:"type"` // "pr", "issue", "discussion", "workflow"
-	Repo            string            `json:"repo"` // "owner/repo"
+	Type            string            `json:"type"`           // "pr", "issue", "discussion", "workflow"
+	Host            string            `json:"host,omitempty"` // GitHub host (e.g. "github.com", "ghe.example.com"); empty means the server's default host
+	Repo            string            `json:"repo"`           // "owner/repo"
 	Number          int               `json:"number"`
 	Conditions      []string          `json:"conditions"`        // OR evaluation
 	Actions         []string          `json:"actions,omitempty"` // e.g. ["open"], ["notify"], ["open","notify"]
@@ -61,6 +62,7 @@ func (r *WatchRule) Clone() *WatchRule {
 	cp := &WatchRule{
 		ID:              r.ID,
 		Type:            r.Type,
+		Host:            r.Host,
 		Repo:            r.Repo,
 		Number:          r.Number,
 		Actions:         slices.Clone(r.Actions),
@@ -105,13 +107,42 @@ func (r *WatchRule) Clone() *WatchRule {
 
 // Label returns a human-readable short description of the rule target.
 func (r *WatchRule) Label() string {
-	if r.Type == "workflow" {
-		return fmt.Sprintf("%s %s %d", r.Type, r.Repo, r.Number)
+	repo := r.Repo
+	if !IsDefaultHost(r.Host) {
+		repo = NormalizeHost(r.Host) + "/" + r.Repo
 	}
-	return fmt.Sprintf("%s %s#%d", r.Type, r.Repo, r.Number)
+	if r.Type == "workflow" {
+		return fmt.Sprintf("%s %s %d", r.Type, repo, r.Number)
+	}
+	return fmt.Sprintf("%s %s#%d", r.Type, repo, r.Number)
 }
 
-func GenerateID(typ, repo string, number int, conditions, until []string, maxCount int, ignoreUsers []string) string {
+// DefaultHost is the host of GitHub.com.
+const DefaultHost = "github.com"
+
+// NormalizeHost lowercases host and strips a leading "www." or "api."
+// prefix used by github.com. An empty host stays empty.
+func NormalizeHost(host string) string {
+	h := strings.ToLower(strings.TrimSpace(host))
+	switch h {
+	case "www.github.com", "api.github.com":
+		return DefaultHost
+	}
+	return h
+}
+
+// IsDefaultHost reports whether host refers to github.com. An empty host
+// is treated as github.com for ID and label purposes so that rules created
+// before host support keep the same identity.
+func IsDefaultHost(host string) bool {
+	h := NormalizeHost(host)
+	return h == "" || h == DefaultHost
+}
+
+// GenerateID returns a deterministic ID for a rule. The host is included in
+// the key only when it is not github.com, so IDs of existing github.com rules
+// do not change.
+func GenerateID(host, typ, repo string, number int, conditions, until []string, maxCount int, ignoreUsers []string) string {
 	sorted := make([]string, len(conditions))
 	copy(sorted, conditions)
 	sort.Strings(sorted)
@@ -121,7 +152,11 @@ func GenerateID(typ, repo string, number int, conditions, until []string, maxCou
 	sortedIgnore := make([]string, len(ignoreUsers))
 	copy(sortedIgnore, ignoreUsers)
 	sort.Strings(sortedIgnore)
-	key := fmt.Sprintf("%s:%s:%d:%s:until=%s:max=%d:ignore=%s", typ, repo, number, strings.Join(sorted, ","), strings.Join(sortedUntil, ","), maxCount, strings.Join(sortedIgnore, ","))
+	target := repo
+	if !IsDefaultHost(host) {
+		target = NormalizeHost(host) + "/" + repo
+	}
+	key := fmt.Sprintf("%s:%s:%d:%s:until=%s:max=%d:ignore=%s", typ, target, number, strings.Join(sorted, ","), strings.Join(sortedUntil, ","), maxCount, strings.Join(sortedIgnore, ","))
 	h := sha256.Sum256([]byte(key))
 	return fmt.Sprintf("%x", h[:4])
 }
