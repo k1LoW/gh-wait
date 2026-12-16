@@ -115,14 +115,13 @@ func apiEndpoints(host string) (v3ep, v4ep string) {
 // be empty only for the default host, where go-github-client then falls back
 // to GitHub App credentials.
 func clientConfig(host string, isDefault bool) (token, v3ep, v4ep string, err error) {
-	if isDefault && rule.IsDefaultHost(host) {
-		// Honors GITHUB_API_URL and GITHUB_GRAPHQL_URL (e.g. on GitHub Actions).
+	if isDefault {
+		// go-github-client resolves only gh's default host, and for
+		// github.com it also honors GITHUB_API_URL and GITHUB_GRAPHQL_URL.
 		_, v3ep, _, v4ep = factory.GetTokenAndEndpoints()
-		return "", v3ep, v4ep, nil
+	} else {
+		v3ep, v4ep = apiEndpoints(host)
 	}
-	// go-github-client is not used for other default hosts because it builds
-	// GHES endpoints for *.ghe.com too (k1LoW/go-github-client#117).
-	v3ep, v4ep = apiEndpoints(host)
 	token, _ = auth.TokenForHost(host)
 	if actionsHost(host) {
 		// On GitHub Actions the runner's GitHub Enterprise host is configured

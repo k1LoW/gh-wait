@@ -162,10 +162,11 @@ func TestClientConfig(t *testing.T) {
 		wantErr   bool
 	}{
 		{
-			name:      "github.com default leaves the token to go-github-client",
+			name:      "github.com default",
 			env:       map[string]string{"GH_HOST": "github.com", "GH_TOKEN": "gh-token"},
 			host:      "github.com",
 			isDefault: true,
+			wantToken: "gh-token",
 			wantV3:    "https://api.github.com",
 			wantV4:    "https://api.github.com/graphql",
 		},
