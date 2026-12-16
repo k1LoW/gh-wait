@@ -1,5 +1,15 @@
 # Changelog
 
+## [v0.11.0](https://github.com/k1LoW/gh-wait/compare/v0.10.8...v0.11.0) - 2026-12-16
+
+### New Features 🎉
+- Support GitHub Enterprise hosts per watch rule by @tokuhirom in https://github.com/k1LoW/gh-wait/pull/74
+### Dependency Updates ⬆️
+- chore(deps): bump softprops/action-gh-release from 3.0.4 to 3.0.5 in the dependencies group by @dependabot[bot] in https://github.com/k1LoW/gh-wait/pull/72
+- chore(deps): bump the dependencies group across 1 directory with 2 updates by @dependabot[bot] in https://github.com/k1LoW/gh-wait/pull/73
+### Other Changes
+- fix: keep rule IDs stable for GHE hosts and harden per-host client setup by @k1LoW in https://github.com/k1LoW/gh-wait/pull/76
+
 ## [v0.10.8](https://github.com/k1LoW/gh-wait/compare/v0.10.7...v0.10.8) - 2026-11-24
 
 ### Dependency Updates ⬆️
