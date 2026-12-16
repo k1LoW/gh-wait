@@ -425,3 +425,19 @@ func TestNewGitHubCheckerSet(t *testing.T) {
 		}
 	})
 }
+
+func TestClientConfigActionsTenancyHost(t *testing.T) {
+	isolateGHAuth(t)
+	t.Setenv("GH_HOST", "tenant.ghe.com")
+	t.Setenv("GITHUB_API_URL", "https://api.tenant.ghe.com")
+	t.Setenv("GITHUB_GRAPHQL_URL", "https://api.tenant.ghe.com/graphql")
+	t.Setenv("GITHUB_TOKEN", "ghs_actions")
+
+	token, v3, v4, err := clientConfig("tenant.ghe.com", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if token != "ghs_actions" || v3 != "https://api.tenant.ghe.com" || v4 != "https://api.tenant.ghe.com/graphql" {
+		t.Errorf("got (%q, %q, %q)", token, v3, v4)
+	}
+}

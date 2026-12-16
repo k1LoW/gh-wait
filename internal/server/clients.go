@@ -127,10 +127,11 @@ func clientConfig(host string, isDefault bool) (token, v3ep, v4ep string, err er
 	if actionsHost(host) {
 		// On GitHub Actions the runner's GitHub Enterprise host is configured
 		// by GITHUB_API_URL and GITHUB_TOKEN rather than by gh's own config.
-		_, ep, _, gql := factory.GetTokenAndEndpoints()
-		v3ep = ep
-		if os.Getenv("GITHUB_GRAPHQL_URL") != "" {
-			v4ep = gql
+		// Read the variables directly: go-github-client ignores them unless
+		// its own default host is github.com.
+		v3ep = strings.TrimSuffix(os.Getenv("GITHUB_API_URL"), "/")
+		if gql := os.Getenv("GITHUB_GRAPHQL_URL"); gql != "" {
+			v4ep = strings.TrimSuffix(gql, "/")
 		}
 		if token == "" {
 			token = os.Getenv("GITHUB_TOKEN")
