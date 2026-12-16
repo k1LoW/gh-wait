@@ -151,9 +151,9 @@ func transformURLArgs(args []string) ([]string, bool) {
 		if !ok {
 			continue
 		}
-		// For hosts other than github.com (GitHub Enterprise), pass the host
-		// via --repo HOST/OWNER/REPO so the rule targets that host's API.
-		if u, err := url.Parse(normalizedURL); err == nil && !rule.IsDefaultHost(u.Host) {
+		// Always pass the host via --repo HOST/OWNER/REPO. A bare OWNER/REPO
+		// would take GH_HOST, so a github.com URL would target the wrong host.
+		if u, err := url.Parse(normalizedURL); err == nil {
 			repo = rule.NormalizeHost(u.Host) + "/" + repo
 		}
 		newArgs := make([]string, 0, len(args)+5)

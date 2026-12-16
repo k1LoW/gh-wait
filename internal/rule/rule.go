@@ -4,6 +4,7 @@ import (
 	"crypto/sha256"
 	"fmt"
 	"maps"
+	"net/url"
 	"regexp"
 	"slices"
 	"sort"
@@ -138,19 +139,25 @@ func IsDefaultHost(host string) bool {
 	return h == "" || h == DefaultHost
 }
 
-// ResolveHost fills in the host of a rule saved before host support, which
-// was checked against defaultHost, and regenerates its ID from that host. It
-// reports whether the rule changed. The ID of a github.com rule stays the
-// same; a rule on an Enterprise default host gets the ID that registering
-// the same target with its host produces.
-func (r *WatchRule) ResolveHost(defaultHost string) bool {
+// ResolveHost fills in the host of a rule saved without one, from its URL,
+// and regenerates its ID to include that host. It reports whether the rule
+// changed. A rule whose URL is on github.com or unusable keeps an empty host
+// and its ID: before host support such a rule was checked against whatever
+// the server's default host was at the time, which is not known here, so it
+// is resolved at check time instead of being pinned to a transient GH_HOST.
+func (r *WatchRule) ResolveHost() bool {
 	if r.Host != "" {
 		return false
 	}
-	r.Host = NormalizeHost(defaultHost)
-	if r.Host == "" {
-		r.Host = DefaultHost
+	u, err := url.Parse(r.URL)
+	if err != nil {
+		return false
 	}
+	host := NormalizeHost(u.Host)
+	if IsDefaultHost(host) {
+		return false
+	}
+	r.Host = host
 	r.ID = GenerateID(r.Host, r.Type, r.Repo, r.Number, r.Conditions, r.Until, r.MaxCount, r.IgnoreUsers)
 	return true
 }

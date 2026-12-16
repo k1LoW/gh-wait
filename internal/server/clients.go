@@ -6,6 +6,9 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"net/url"
+	"os"
+	"strings"
 	"sync"
 
 	"github.com/cli/go-gh/v2/pkg/auth"
@@ -121,24 +124,59 @@ func clientConfig(host string, isDefault bool) (token, v3ep, v4ep string, err er
 	// GHES endpoints for *.ghe.com too (k1LoW/go-github-client#117).
 	v3ep, v4ep = apiEndpoints(host)
 	token, _ = auth.TokenForHost(host)
+	if actionsHost(host) {
+		// On GitHub Actions the runner's GitHub Enterprise host is configured
+		// by GITHUB_API_URL and GITHUB_TOKEN rather than by gh's own config.
+		_, ep, _, gql := factory.GetTokenAndEndpoints()
+		v3ep = ep
+		if os.Getenv("GITHUB_GRAPHQL_URL") != "" {
+			v4ep = gql
+		}
+		if token == "" {
+			token = os.Getenv("GITHUB_TOKEN")
+		}
+	}
 	if token == "" && !isDefault {
 		return "", "", "", fmt.Errorf("no credentials found for %s (run `gh auth login --hostname %s`)", host, host)
 	}
 	return token, v3ep, v4ep, nil
 }
 
+// actionsHost reports whether host is the GitHub Enterprise host that
+// GITHUB_API_URL points to.
+func actionsHost(host string) bool {
+	api := os.Getenv("GITHUB_API_URL")
+	if api == "" {
+		return false
+	}
+	u, err := url.Parse(api)
+	if err != nil || u.Host == "" {
+		return false
+	}
+	h := strings.ToLower(u.Host)
+	if rule.IsDefaultHost(h) {
+		return false
+	}
+	return h == host || strings.TrimPrefix(h, "api.") == host
+}
+
 // selfFilterUnsupported reports whether a failed lookup of the authenticated
-// user will keep failing, as it does for GitHub App installation tokens. Any
-// other failure is worth retrying before giving up self-filtering for a host.
-// 401 is retried too: caching the set would keep the rejected token until
-// restart, even after `gh auth login`.
+// user will keep failing, as it does for GitHub App installation tokens
+// (403 or 404 with a message from GitHub). Anything else is worth retrying
+// before giving up self-filtering for a host: 401 (caching would keep the
+// rejected token until restart, even after `gh auth login`), 5xx, and 4xx
+// that gateways and proxies in front of GitHub Enterprise Server return
+// (408, 407, 429, or a 403 without a GitHub error message).
 func selfFilterUnsupported(err error) bool {
 	var er *github.ErrorResponse
 	if !errors.As(err, &er) || er.Response == nil {
 		return false
 	}
-	code := er.Response.StatusCode
-	return code != http.StatusUnauthorized && code < http.StatusInternalServerError
+	switch er.Response.StatusCode {
+	case http.StatusForbidden, http.StatusNotFound:
+		return er.Message != ""
+	}
+	return false
 }
 
 // newGitHubCheckerSet builds the checkers for host using the credentials gh
@@ -148,6 +186,12 @@ func newGitHubCheckerSet(ctx context.Context, host string, isDefault bool) (chec
 	if err != nil {
 		return nil, err
 	}
+	return buildCheckerSet(ctx, host, token, v3ep, v4ep)
+}
+
+// buildCheckerSet builds the checkers for host from explicit credentials and
+// endpoints.
+func buildCheckerSet(ctx context.Context, host, token, v3ep, v4ep string) (checkerSet, error) {
 	opts := []factory.Option{factory.Endpoint(v3ep)}
 	if token != "" {
 		opts = append(opts, factory.Token(token))

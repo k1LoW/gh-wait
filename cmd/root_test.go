@@ -66,19 +66,19 @@ func TestTransformURLArgs(t *testing.T) {
 		{
 			"PR URL with flags",
 			[]string{"https://github.com/owner/repo/pull/42", "--approved", "--open"},
-			[]string{"pr", "42", "--repo", "owner/repo", "--url", "https://github.com/owner/repo/pull/42", "--approved", "--open"},
+			[]string{"pr", "42", "--repo", "github.com/owner/repo", "--url", "https://github.com/owner/repo/pull/42", "--approved", "--open"},
 			true,
 		},
 		{
 			"Issue URL with flags",
 			[]string{"https://github.com/owner/repo/issues/5", "--commented"},
-			[]string{"issue", "5", "--repo", "owner/repo", "--url", "https://github.com/owner/repo/issues/5", "--commented"},
+			[]string{"issue", "5", "--repo", "github.com/owner/repo", "--url", "https://github.com/owner/repo/issues/5", "--commented"},
 			true,
 		},
 		{
 			"URL with preceding global flags",
 			[]string{"--port", "8080", "https://github.com/owner/repo/pull/10", "--merged"},
-			[]string{"--port", "8080", "pr", "10", "--repo", "owner/repo", "--url", "https://github.com/owner/repo/pull/10", "--merged"},
+			[]string{"--port", "8080", "pr", "10", "--repo", "github.com/owner/repo", "--url", "https://github.com/owner/repo/pull/10", "--merged"},
 			true,
 		},
 		{
@@ -96,13 +96,13 @@ func TestTransformURLArgs(t *testing.T) {
 		{
 			"Workflow run URL with flags",
 			[]string{"https://github.com/owner/repo/actions/runs/23424874935", "--failed", "--open"},
-			[]string{"workflow", "23424874935", "--repo", "owner/repo", "--url", "https://github.com/owner/repo/actions/runs/23424874935", "--failed", "--open"},
+			[]string{"workflow", "23424874935", "--repo", "github.com/owner/repo", "--url", "https://github.com/owner/repo/actions/runs/23424874935", "--failed", "--open"},
 			true,
 		},
 		{
 			"Discussion URL with flags",
 			[]string{"https://github.com/owner/repo/discussions/7", "--answered", "--open"},
-			[]string{"discussion", "7", "--repo", "owner/repo", "--url", "https://github.com/owner/repo/discussions/7", "--answered", "--open"},
+			[]string{"discussion", "7", "--repo", "github.com/owner/repo", "--url", "https://github.com/owner/repo/discussions/7", "--answered", "--open"},
 			true,
 		},
 		{
@@ -120,7 +120,7 @@ func TestTransformURLArgs(t *testing.T) {
 		{
 			"Boolean flag before URL",
 			[]string{"--foreground", "https://github.com/owner/repo/pull/7", "--approved"},
-			[]string{"--foreground", "pr", "7", "--repo", "owner/repo", "--url", "https://github.com/owner/repo/pull/7", "--approved"},
+			[]string{"--foreground", "pr", "7", "--repo", "github.com/owner/repo", "--url", "https://github.com/owner/repo/pull/7", "--approved"},
 			true,
 		},
 		{
@@ -148,5 +148,13 @@ func TestTransformURLArgs(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestTransformURLArgsGitHubComIgnoresGHHost(t *testing.T) {
+	t.Setenv("GH_HOST", "ghe.example.com")
+	got, ok := transformURLArgs([]string{"https://github.com/o/r/pull/1"})
+	if !ok || got[3] != "github.com/o/r" {
+		t.Errorf("got %v", got)
 	}
 }

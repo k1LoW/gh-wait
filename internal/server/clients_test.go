@@ -5,8 +5,11 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"net/http/httptest"
 	"path/filepath"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -257,8 +260,8 @@ func TestSelfFilterUnsupported(t *testing.T) {
 		err  error
 		want bool
 	}{
-		{"forbidden for an installation token", status(http.StatusForbidden), true},
-		{"not found, wrapped", fmt.Errorf("wrapped: %w", status(http.StatusNotFound)), true},
+		{"forbidden for an installation token", &github.ErrorResponse{Response: &http.Response{StatusCode: http.StatusForbidden}, Message: "Resource not accessible by integration"}, true},
+		{"not found, wrapped", fmt.Errorf("wrapped: %w", &github.ErrorResponse{Response: &http.Response{StatusCode: http.StatusNotFound}, Message: "Not Found"}), true},
 		{"unauthorized", status(http.StatusUnauthorized), false},
 		{"server error", status(http.StatusBadGateway), false},
 		{"rate limited", &github.RateLimitError{Response: &http.Response{StatusCode: http.StatusForbidden}}, false},
@@ -288,4 +291,137 @@ func TestAPIEndpoints(t *testing.T) {
 			t.Errorf("apiEndpoints(%q) = (%q, %q), want (%q, %q)", tt.host, v3, v4, tt.wantV3, tt.wantV4)
 		}
 	}
+}
+
+func TestClientConfigActionsHost(t *testing.T) {
+	isolateGHAuth(t)
+	t.Setenv("GITHUB_API_URL", "https://ghes.example.com/api/v3")
+	t.Setenv("GITHUB_GRAPHQL_URL", "https://ghes.example.com/api/graphql")
+	t.Setenv("GITHUB_TOKEN", "ghs_actions")
+
+	token, v3, v4, err := clientConfig("ghes.example.com", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if token != "ghs_actions" || v3 != "https://ghes.example.com/api/v3" || v4 != "https://ghes.example.com/api/graphql" {
+		t.Errorf("got (%q, %q, %q)", token, v3, v4)
+	}
+
+	if _, _, _, err := clientConfig("other.example.com", false); err == nil {
+		t.Error("a host other than GITHUB_API_URL's should still need credentials")
+	}
+}
+
+func TestSelfFilterUnsupportedTransient(t *testing.T) {
+	for _, code := range []int{http.StatusTooManyRequests, http.StatusRequestTimeout, http.StatusProxyAuthRequired, http.StatusBadGateway, http.StatusUnauthorized} {
+		err := &github.ErrorResponse{Response: &http.Response{StatusCode: code}, Message: "x"}
+		if selfFilterUnsupported(err) {
+			t.Errorf("status %d should be retried", code)
+		}
+	}
+	// A 403 from a proxy has no GitHub error message.
+	if selfFilterUnsupported(&github.ErrorResponse{Response: &http.Response{StatusCode: http.StatusForbidden}}) {
+		t.Error("403 without a GitHub message should be retried")
+	}
+}
+
+func userServer(t *testing.T, statuses ...int) (*httptest.Server, *int32) {
+	t.Helper()
+	var calls int32
+	var auths []string
+	var mu sync.Mutex
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		n := int(atomic.AddInt32(&calls, 1))
+		mu.Lock()
+		auths = append(auths, r.Header.Get("Authorization"))
+		mu.Unlock()
+		if r.URL.Path != "/user" {
+			http.NotFound(w, r)
+			return
+		}
+		if n <= len(statuses) {
+			w.WriteHeader(statuses[n-1])
+			return
+		}
+		fmt.Fprint(w, `{"login":"me"}`)
+	}))
+	t.Cleanup(srv.Close)
+	return srv, &calls
+}
+
+func TestBuildCheckerSetUsesEndpointAndToken(t *testing.T) {
+	var gotAuth string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotAuth = r.Header.Get("Authorization")
+		fmt.Fprint(w, `{"login":"me"}`)
+	}))
+	defer srv.Close()
+
+	set, err := buildCheckerSet(context.Background(), "ghe.example.com", "secret", srv.URL+"/", srv.URL+"/graphql")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if gotAuth != "token secret" && gotAuth != "Bearer secret" {
+		t.Errorf("Authorization = %q, the token was not sent to the endpoint", gotAuth)
+	}
+	for _, typ := range []string{"pr", "issue", "workflow", "discussion"} {
+		if set[typ] == nil {
+			t.Errorf("missing checker %q", typ)
+		}
+	}
+}
+
+func TestBuildCheckerSetRetriesTransientUserFailure(t *testing.T) {
+	srv, calls := userServer(t, http.StatusTooManyRequests)
+	pool := newCheckerPool(context.Background(), "ghe.example.com", func(ctx context.Context, host string, _ bool) (checkerSet, error) {
+		return buildCheckerSet(ctx, host, "secret", srv.URL+"/", srv.URL+"/graphql")
+	})
+	if _, err := pool.set("ghe.example.com"); err == nil {
+		t.Fatal("expected the transient failure to be reported, not cached")
+	}
+	if _, err := pool.set("ghe.example.com"); err != nil {
+		t.Fatal(err)
+	}
+	if atomic.LoadInt32(calls) != 2 {
+		t.Errorf("/user calls = %d, want 2", *calls)
+	}
+}
+
+func TestBuildCheckerSetPermanentUserFailureDisablesSelfFilter(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusForbidden)
+		fmt.Fprint(w, `{"message":"Resource not accessible by integration"}`)
+	}))
+	defer srv.Close()
+	if _, err := buildCheckerSet(context.Background(), "ghe.example.com", "secret", srv.URL+"/", srv.URL+"/graphql"); err != nil {
+		t.Fatalf("an installation token must still build a set: %v", err)
+	}
+}
+
+func TestNewGitHubCheckerSet(t *testing.T) {
+	t.Run("non-default host without a token", func(t *testing.T) {
+		isolateGHAuth(t)
+		_, err := newGitHubCheckerSet(context.Background(), "nocreds.invalid", false)
+		if err == nil || !strings.Contains(err.Error(), "no credentials found for nocreds.invalid") {
+			t.Errorf("got %v", err)
+		}
+	})
+	t.Run("default host uses GITHUB_API_URL", func(t *testing.T) {
+		isolateGHAuth(t)
+		var hit int32
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			atomic.AddInt32(&hit, 1)
+			fmt.Fprint(w, `{"login":"me"}`)
+		}))
+		defer srv.Close()
+		t.Setenv("GH_HOST", "github.com")
+		t.Setenv("GH_TOKEN", "gh-token")
+		t.Setenv("GITHUB_API_URL", srv.URL)
+		if _, err := newGitHubCheckerSet(context.Background(), "github.com", true); err != nil {
+			t.Fatal(err)
+		}
+		if atomic.LoadInt32(&hit) == 0 {
+			t.Error("the endpoint from clientConfig was not used")
+		}
+	})
 }
