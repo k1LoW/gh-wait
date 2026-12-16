@@ -163,7 +163,7 @@ func actionsHost(host string) bool {
 
 // selfFilterUnsupported reports whether a failed lookup of the authenticated
 // user will keep failing, as it does for GitHub App installation tokens
-// (403 or 404 with a message from GitHub). Anything else is worth retrying
+// (403 or 404 that GitHub itself sent). Anything else is worth retrying
 // before giving up self-filtering for a host: 401 (caching would keep the
 // rejected token until restart, even after `gh auth login`), 5xx, and 4xx
 // that gateways and proxies in front of GitHub Enterprise Server return
@@ -175,7 +175,16 @@ func selfFilterUnsupported(err error) bool {
 	}
 	switch er.Response.StatusCode {
 	case http.StatusForbidden, http.StatusNotFound:
-		return er.Message != ""
+		if er.Message == "" {
+			return false
+		}
+		// A JSON body alone does not prove the answer came from GitHub: a
+		// gateway can return {"message":"Forbidden"} during an outage. The
+		// request ID header proves the origin, and the known installation
+		// token message is trusted even if a gateway strips headers, because
+		// wrongly retrying it would fail every check on the host.
+		return er.Response.Header.Get(github.HeaderRequestID) != "" ||
+			er.Message == "Resource not accessible by integration"
 	}
 	return false
 }

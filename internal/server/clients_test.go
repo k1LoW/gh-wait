@@ -261,7 +261,7 @@ func TestSelfFilterUnsupported(t *testing.T) {
 		want bool
 	}{
 		{"forbidden for an installation token", &github.ErrorResponse{Response: &http.Response{StatusCode: http.StatusForbidden}, Message: "Resource not accessible by integration"}, true},
-		{"not found, wrapped", fmt.Errorf("wrapped: %w", &github.ErrorResponse{Response: &http.Response{StatusCode: http.StatusNotFound}, Message: "Not Found"}), true},
+		{"not found, wrapped", fmt.Errorf("wrapped: %w", &github.ErrorResponse{Response: &http.Response{StatusCode: http.StatusNotFound, Header: http.Header{github.HeaderRequestID: {"abc"}}}, Message: "Not Found"}), true},
 		{"unauthorized", status(http.StatusUnauthorized), false},
 		{"server error", status(http.StatusBadGateway), false},
 		{"rate limited", &github.RateLimitError{Response: &http.Response{StatusCode: http.StatusForbidden}}, false},
@@ -318,6 +318,13 @@ func TestSelfFilterUnsupportedTransient(t *testing.T) {
 		if selfFilterUnsupported(err) {
 			t.Errorf("status %d should be retried", code)
 		}
+	}
+	// A JSON 403 from a proxy has a message but no GitHub request ID.
+	if selfFilterUnsupported(&github.ErrorResponse{Response: &http.Response{StatusCode: http.StatusForbidden}, Message: "Forbidden"}) {
+		t.Error("403 from a proxy should be retried")
+	}
+	if !selfFilterUnsupported(&github.ErrorResponse{Response: &http.Response{StatusCode: http.StatusForbidden, Header: http.Header{github.HeaderRequestID: {"abc"}}}, Message: "Forbidden"}) {
+		t.Error("403 from GitHub should be permanent")
 	}
 	// A 403 from a proxy has no GitHub error message.
 	if selfFilterUnsupported(&github.ErrorResponse{Response: &http.Response{StatusCode: http.StatusForbidden}}) {
