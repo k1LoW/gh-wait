@@ -415,9 +415,9 @@ func TestNewGitHubCheckerSet(t *testing.T) {
 	})
 	t.Run("default host uses GITHUB_API_URL", func(t *testing.T) {
 		isolateGHAuth(t)
-		var hit int32
+		var hit atomic.Int32
 		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			atomic.AddInt32(&hit, 1)
+			hit.Add(1)
 			fmt.Fprint(w, `{"login":"me"}`)
 		}))
 		defer srv.Close()
@@ -427,7 +427,7 @@ func TestNewGitHubCheckerSet(t *testing.T) {
 		if _, err := newGitHubCheckerSet(context.Background(), "github.com", true); err != nil {
 			t.Fatal(err)
 		}
-		if atomic.LoadInt32(&hit) == 0 {
+		if hit.Load() == 0 {
 			t.Error("the endpoint from clientConfig was not used")
 		}
 	})
