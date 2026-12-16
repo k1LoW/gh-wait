@@ -122,8 +122,8 @@ func checkWithTransition(r *rule.WatchRule, cond string, matched bool, stateKey 
 // checkIssueCommented checks for issue comments (conversation thread) updated after since.
 func checkIssueCommented(ctx context.Context, client *github.Client, currentUser string, compiled []*regexp.Regexp, owner, repo string, number int, since time.Time, skipUserFilter bool) (matched bool, selfFiltered bool, err error) {
 	opts := &github.IssueListCommentsOptions{
-		Since:       &since,
-		ListOptions: github.ListOptions{PerPage: 100},
+		Since:   &since,
+		PerPage: 100,
 	}
 	anySelfFiltered := false
 	for {
