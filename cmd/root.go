@@ -7,6 +7,7 @@ import (
 	"net/url"
 	"os"
 	"os/exec"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -120,11 +121,16 @@ server restarts.`,
 }
 
 func Execute() {
-	if transformed, ok := transformURLArgs(os.Args[1:]); ok {
+	transformed, ok, err := transformURLArgs(os.Args[1:])
+	if err != nil {
+		// This path bypasses Cobra, so print the error in Cobra's format ourselves.
+		fmt.Fprintln(os.Stderr, "Error:", err)
+		os.Exit(1)
+	}
+	if ok {
 		rootCmd.SetArgs(transformed)
 	}
-	err := rootCmd.Execute()
-	if err != nil {
+	if err := rootCmd.Execute(); err != nil {
 		os.Exit(1)
 	}
 }
@@ -138,7 +144,16 @@ func Execute() {
 //
 //	gh-wait https://github.com/owner/repo/issues/5 --commented
 //	  → issue 5 --repo owner/repo --commented
-func transformURLArgs(args []string) ([]string, bool) {
+//
+// If the user already typed the subcommand matching the URL kind, it is not
+// inserted again, so the result is identical to the subcommand-less form:
+//
+//	gh-wait pr https://github.com/owner/repo/pull/42 --approved
+//	  → pr 42 --repo github.com/owner/repo --url ... --approved
+//
+// A subcommand that does not match the URL kind (e.g. "issue <PR URL>") is an
+// error rather than being silently rerouted.
+func transformURLArgs(args []string) ([]string, bool, error) {
 	// Scan all non-flag arguments for a GitHub URL. We skip anything
 	// starting with "-" (flags and their values) and try parseGitHubURL
 	// on each candidate. This avoids fragile heuristics about which
@@ -156,14 +171,32 @@ func transformURLArgs(args []string) ([]string, bool) {
 		if u, err := url.Parse(normalizedURL); err == nil {
 			repo = rule.NormalizeHost(u.Host) + "/" + repo
 		}
+		// Scan all of args[:i], not just the previous token, so that
+		// "pr --approved <URL>" and "--port 8080 pr <URL>" are covered too.
+		given := ""
+		for _, p := range args[:i] {
+			if slices.Contains(urlSubcommands, p) {
+				given = p
+				break
+			}
+		}
+		if given != "" && given != subcommand {
+			return nil, false, fmt.Errorf("%s is a %s URL and cannot be used with the %q subcommand (use \"gh wait %s %s\" or \"gh wait %s\")", a, subcommand, given, subcommand, a, a)
+		}
 		newArgs := make([]string, 0, len(args)+5)
 		newArgs = append(newArgs, args[:i]...)
-		newArgs = append(newArgs, subcommand, strconv.Itoa(number), "--repo", repo, "--url", normalizedURL)
+		if given == "" {
+			newArgs = append(newArgs, subcommand)
+		}
+		newArgs = append(newArgs, strconv.Itoa(number), "--repo", repo, "--url", normalizedURL)
 		newArgs = append(newArgs, args[i+1:]...)
-		return newArgs, true
+		return newArgs, true, nil
 	}
-	return nil, false
+	return nil, false, nil
 }
+
+// urlSubcommands are the subcommands parseGitHubURL can map a URL to.
+var urlSubcommands = []string{"pr", "issue", "discussion", "workflow"}
 
 // parseGitHubURL extracts the subcommand ("pr", "issue", "discussion", or "workflow"),
 // "owner/repo", the number (or run ID), and a normalized URL from a GitHub
