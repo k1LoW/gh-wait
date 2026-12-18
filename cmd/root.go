@@ -173,8 +173,19 @@ func transformURLArgs(args []string) ([]string, bool, error) {
 		}
 		// Scan all of args[:i], not just the previous token, so that
 		// "pr --approved <URL>" and "--port 8080 pr <URL>" are covered too.
+		// Values of value-taking flags are skipped so that e.g.
+		// "--ignore-user pr <URL>" is not mistaken for the pr subcommand.
 		given := ""
+		skipNext := false
 		for _, p := range args[:i] {
+			if skipNext {
+				skipNext = false
+				continue
+			}
+			if slices.Contains(valueFlags, p) {
+				skipNext = true
+				continue
+			}
 			if slices.Contains(urlSubcommands, p) {
 				given = p
 				break
@@ -196,6 +207,10 @@ func transformURLArgs(args []string) ([]string, bool, error) {
 }
 
 // urlSubcommands are the subcommands parseGitHubURL can map a URL to.
+// valueFlags are the flags that consume the next argument as their value
+// (written as "--flag value"; "--flag=value" needs no special handling).
+var valueFlags = []string{"--port", "--repo", "--url", "--until", "--count", "--ignore-user", "--interval"}
+
 var urlSubcommands = []string{"pr", "issue", "discussion", "workflow"}
 
 // parseGitHubURL extracts the subcommand ("pr", "issue", "discussion", or "workflow"),

@@ -169,6 +169,24 @@ func TestTransformURLArgs(t *testing.T) {
 			true,
 		},
 		{
+			"Flag value equal to subcommand name, no subcommand",
+			[]string{"--ignore-user", "pr", "https://github.com/o/r/pull/1", "--approved"},
+			[]string{"--ignore-user", "pr", "pr", "1", "--repo", "github.com/o/r", "--url", "https://github.com/o/r/pull/1", "--approved"},
+			true,
+		},
+		{
+			"Flag value equal to other subcommand name, no subcommand",
+			[]string{"--ignore-user", "issue", "https://github.com/o/r/pull/1"},
+			[]string{"--ignore-user", "issue", "pr", "1", "--repo", "github.com/o/r", "--url", "https://github.com/o/r/pull/1"},
+			true,
+		},
+		{
+			"Flag value equal to subcommand name before real subcommand",
+			[]string{"--ignore-user", "issue", "pr", "https://github.com/o/r/pull/1"},
+			[]string{"--ignore-user", "issue", "pr", "1", "--repo", "github.com/o/r", "--url", "https://github.com/o/r/pull/1"},
+			true,
+		},
+		{
 			"Only flags",
 			[]string{"--foreground"},
 			nil,
