@@ -199,6 +199,24 @@ func TestTransformURLArgs(t *testing.T) {
 			true,
 		},
 		{
+			"Delimiter before URL keeps number after it",
+			[]string{"pr", "--approved", "--", "https://github.com/o/r/pull/42"},
+			[]string{"pr", "--approved", "--repo", "github.com/o/r", "--url", "https://github.com/o/r/pull/42", "--", "42"},
+			true,
+		},
+		{
+			"Delimiter before URL without subcommand",
+			[]string{"--", "https://github.com/o/r/pull/42"},
+			[]string{"pr", "--repo", "github.com/o/r", "--url", "https://github.com/o/r/pull/42", "--", "42"},
+			true,
+		},
+		{
+			"Global flag and delimiter before URL",
+			[]string{"--port", "8080", "--", "https://github.com/o/r/pull/10"},
+			[]string{"--port", "8080", "pr", "--repo", "github.com/o/r", "--url", "https://github.com/o/r/pull/10", "--", "10"},
+			true,
+		},
+		{
 			"Only flags",
 			[]string{"--foreground"},
 			nil,
@@ -257,6 +275,11 @@ func TestTransformURLArgsSubcommandEquivalence(t *testing.T) {
 			if !slices.Equal(with, without) {
 				t.Errorf("with = %v, without = %v", with, without)
 			}
+			withDash, _, _ := transformURLArgs([]string{sub, "--", u})
+			withoutDash, _, _ := transformURLArgs([]string{"--", u})
+			if !slices.Equal(withDash, withoutDash) {
+				t.Errorf("with -- = %v, without = %v", withDash, withoutDash)
+			}
 		})
 	}
 }
@@ -271,6 +294,7 @@ func TestTransformURLArgsMismatchedSubcommand(t *testing.T) {
 		{"pr with workflow URL", []string{"pr", "https://github.com/owner/repo/actions/runs/99"}, "pr"},
 		{"workflow with issue URL", []string{"workflow", "https://github.com/owner/repo/issues/5"}, "workflow"},
 		{"discussion with PR URL", []string{"discussion", "https://github.com/owner/repo/pull/42"}, "discussion"},
+		{"issue with delimiter and PR URL", []string{"issue", "--", "https://github.com/owner/repo/pull/42"}, "issue"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

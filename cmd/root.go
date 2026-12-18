@@ -157,13 +157,21 @@ func transformURLArgs(args []string) ([]string, bool, error) {
 	// Scan all non-flag arguments for a GitHub URL. We skip flags and the
 	// values of value-taking flags (valueFlags), so that a URL given as a flag
 	// value, e.g. "--ignore-user <URL>", is never rewritten into a target.
+	//
+	// dash is the index of the first "--" delimiter. Cobra treats everything
+	// after it as positional, so generated flags must be placed before it.
 	skipNext := false
+	dash := -1
 	for i, a := range args {
 		if skipNext {
 			skipNext = false
 			continue
 		}
-		if slices.Contains(valueFlags, a) {
+		if dash < 0 && a == "--" {
+			dash = i
+			continue
+		}
+		if dash < 0 && slices.Contains(valueFlags, a) {
 			skipNext = true
 			continue
 		}
@@ -183,9 +191,14 @@ func transformURLArgs(args []string) ([]string, bool, error) {
 		// "pr --approved <URL>" and "--port 8080 pr <URL>" are covered too.
 		// Values of value-taking flags are skipped so that e.g.
 		// "--ignore-user pr <URL>" is not mistaken for the pr subcommand.
+		// Tokens after "--" are positional and never select a subcommand.
+		scanEnd := i
+		if dash >= 0 {
+			scanEnd = dash
+		}
 		given := ""
 		skipNext = false
-		for _, p := range args[:i] {
+		for _, p := range args[:scanEnd] {
 			if skipNext {
 				skipNext = false
 				continue
@@ -203,6 +216,19 @@ func transformURLArgs(args []string) ([]string, bool, error) {
 			return nil, false, fmt.Errorf("%s is a %s URL and cannot be used with the %q subcommand (use \"gh wait %s %s\" or \"gh wait %s\")", a, subcommand, given, subcommand, a, a)
 		}
 		newArgs := make([]string, 0, len(args)+5)
+		if dash >= 0 {
+			// Keep the number after "--" (as in "pr -- 42") and put the
+			// subcommand and generated flags before it.
+			newArgs = append(newArgs, args[:dash]...)
+			if given == "" {
+				newArgs = append(newArgs, subcommand)
+			}
+			newArgs = append(newArgs, "--repo", repo, "--url", normalizedURL)
+			newArgs = append(newArgs, args[dash:i]...)
+			newArgs = append(newArgs, strconv.Itoa(number))
+			newArgs = append(newArgs, args[i+1:]...)
+			return newArgs, true, nil
+		}
 		newArgs = append(newArgs, args[:i]...)
 		if given == "" {
 			newArgs = append(newArgs, subcommand)
@@ -214,11 +240,11 @@ func transformURLArgs(args []string) ([]string, bool, error) {
 	return nil, false, nil
 }
 
-// urlSubcommands are the subcommands parseGitHubURL can map a URL to.
 // valueFlags are the flags that consume the next argument as their value
 // (written as "--flag value"; "--flag=value" needs no special handling).
 var valueFlags = []string{"--port", "--repo", "--url", "--until", "--count", "--ignore-user", "--interval"}
 
+// urlSubcommands are the subcommands parseGitHubURL can map a URL to.
 var urlSubcommands = []string{"pr", "issue", "discussion", "workflow"}
 
 // parseGitHubURL extracts the subcommand ("pr", "issue", "discussion", or "workflow"),
