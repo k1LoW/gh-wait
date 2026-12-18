@@ -1,6 +1,9 @@
 package cmd
 
 import (
+	"slices"
+	"strconv"
+	"strings"
 	"testing"
 )
 
@@ -124,6 +127,96 @@ func TestTransformURLArgs(t *testing.T) {
 			true,
 		},
 		{
+			"Same-type pr subcommand before URL",
+			[]string{"pr", "https://github.com/owner/repo/pull/42", "--approved"},
+			[]string{"pr", "42", "--repo", "github.com/owner/repo", "--url", "https://github.com/owner/repo/pull/42", "--approved"},
+			true,
+		},
+		{
+			"Same-type issue subcommand before URL",
+			[]string{"issue", "https://github.com/owner/repo/issues/5", "--commented"},
+			[]string{"issue", "5", "--repo", "github.com/owner/repo", "--url", "https://github.com/owner/repo/issues/5", "--commented"},
+			true,
+		},
+		{
+			"Same-type discussion subcommand before URL",
+			[]string{"discussion", "https://github.com/owner/repo/discussions/7", "--answered"},
+			[]string{"discussion", "7", "--repo", "github.com/owner/repo", "--url", "https://github.com/owner/repo/discussions/7", "--answered"},
+			true,
+		},
+		{
+			"Same-type workflow subcommand before URL",
+			[]string{"workflow", "https://github.com/owner/repo/actions/runs/99", "--failed"},
+			[]string{"workflow", "99", "--repo", "github.com/owner/repo", "--url", "https://github.com/owner/repo/actions/runs/99", "--failed"},
+			true,
+		},
+		{
+			"Subcommand, flag, then URL",
+			[]string{"pr", "--approved", "https://github.com/owner/repo/pull/42"},
+			[]string{"pr", "--approved", "42", "--repo", "github.com/owner/repo", "--url", "https://github.com/owner/repo/pull/42"},
+			true,
+		},
+		{
+			"Global flag with value before subcommand",
+			[]string{"--port", "8080", "pr", "https://github.com/owner/repo/pull/10", "--merged"},
+			[]string{"--port", "8080", "pr", "10", "--repo", "github.com/owner/repo", "--url", "https://github.com/owner/repo/pull/10", "--merged"},
+			true,
+		},
+		{
+			"GHE URL after pr subcommand",
+			[]string{"pr", "https://ghe.example.com/org/project/pull/7"},
+			[]string{"pr", "7", "--repo", "ghe.example.com/org/project", "--url", "https://ghe.example.com/org/project/pull/7"},
+			true,
+		},
+		{
+			"Flag value equal to subcommand name, no subcommand",
+			[]string{"--ignore-user", "pr", "https://github.com/o/r/pull/1", "--approved"},
+			[]string{"--ignore-user", "pr", "pr", "1", "--repo", "github.com/o/r", "--url", "https://github.com/o/r/pull/1", "--approved"},
+			true,
+		},
+		{
+			"Flag value equal to other subcommand name, no subcommand",
+			[]string{"--ignore-user", "issue", "https://github.com/o/r/pull/1"},
+			[]string{"--ignore-user", "issue", "pr", "1", "--repo", "github.com/o/r", "--url", "https://github.com/o/r/pull/1"},
+			true,
+		},
+		{
+			"Flag value equal to subcommand name before real subcommand",
+			[]string{"--ignore-user", "issue", "pr", "https://github.com/o/r/pull/1"},
+			[]string{"--ignore-user", "issue", "pr", "1", "--repo", "github.com/o/r", "--url", "https://github.com/o/r/pull/1"},
+			true,
+		},
+		{
+			"URL as value of a value-taking flag is not rewritten",
+			[]string{"pr", "42", "--ignore-user", "https://github.com/other/project/pull/7", "--approved"},
+			nil,
+			false,
+		},
+		{
+			"URL as flag value is skipped, positional URL is used",
+			[]string{"--ignore-user", "https://github.com/x/y/pull/7", "https://github.com/o/r/pull/1"},
+			[]string{"--ignore-user", "https://github.com/x/y/pull/7", "pr", "1", "--repo", "github.com/o/r", "--url", "https://github.com/o/r/pull/1"},
+			true,
+		},
+		{
+			"Delimiter before URL keeps number after it",
+			[]string{"pr", "--approved", "--", "https://github.com/o/r/pull/42"},
+			[]string{"pr", "--approved", "--repo", "github.com/o/r", "--url", "https://github.com/o/r/pull/42", "--", "42"},
+			true,
+		},
+		{
+			"Delimiter before URL without subcommand",
+			[]string{"--", "https://github.com/o/r/pull/42"},
+			[]string{"pr", "--repo", "github.com/o/r", "--url", "https://github.com/o/r/pull/42", "--", "42"},
+			true,
+		},
+		{
+			"Global flag and delimiter before URL",
+			[]string{"--port", "8080", "--", "https://github.com/o/r/pull/10"},
+			[]string{"--port", "8080", "pr", "--repo", "github.com/o/r", "--url", "https://github.com/o/r/pull/10", "--", "10"},
+			true,
+		},
+		{
 			"Only flags",
 			[]string{"--foreground"},
 			nil,
@@ -132,7 +225,10 @@ func TestTransformURLArgs(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			got, ok := transformURLArgs(tt.args)
+			got, ok, err := transformURLArgs(tt.args)
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
 			if ok != tt.wantOK {
 				t.Fatalf("ok = %v, want %v", ok, tt.wantOK)
 			}
@@ -153,8 +249,65 @@ func TestTransformURLArgs(t *testing.T) {
 
 func TestTransformURLArgsGitHubComIgnoresGHHost(t *testing.T) {
 	t.Setenv("GH_HOST", "ghe.example.com")
-	got, ok := transformURLArgs([]string{"https://github.com/o/r/pull/1"})
-	if !ok || got[3] != "github.com/o/r" {
+	got, ok, err := transformURLArgs([]string{"https://github.com/o/r/pull/1"})
+	if err != nil || !ok || got[3] != "github.com/o/r" {
 		t.Errorf("got %v", got)
+	}
+}
+
+func TestTransformURLArgsSubcommandEquivalence(t *testing.T) {
+	urls := map[string]string{
+		"pr":         "https://github.com/owner/repo/pull/42",
+		"issue":      "https://github.com/owner/repo/issues/5",
+		"discussion": "https://github.com/owner/repo/discussions/7",
+		"workflow":   "https://github.com/owner/repo/actions/runs/99",
+	}
+	for sub, u := range urls {
+		t.Run(sub, func(t *testing.T) {
+			with, ok, err := transformURLArgs([]string{sub, u, "--x"})
+			if err != nil || !ok {
+				t.Fatalf("with subcommand: ok=%v err=%v", ok, err)
+			}
+			without, ok, err := transformURLArgs([]string{u, "--x"})
+			if err != nil || !ok {
+				t.Fatalf("without subcommand: ok=%v err=%v", ok, err)
+			}
+			if !slices.Equal(with, without) {
+				t.Errorf("with = %v, without = %v", with, without)
+			}
+			withDash, _, _ := transformURLArgs([]string{sub, "--", u})
+			withoutDash, _, _ := transformURLArgs([]string{"--", u})
+			if !slices.Equal(withDash, withoutDash) {
+				t.Errorf("with -- = %v, without = %v", withDash, withoutDash)
+			}
+		})
+	}
+}
+
+func TestTransformURLArgsMismatchedSubcommand(t *testing.T) {
+	tests := []struct {
+		name string
+		args []string
+		sub  string
+	}{
+		{"issue with PR URL", []string{"issue", "https://github.com/owner/repo/pull/42"}, "issue"},
+		{"pr with workflow URL", []string{"pr", "https://github.com/owner/repo/actions/runs/99"}, "pr"},
+		{"workflow with issue URL", []string{"workflow", "https://github.com/owner/repo/issues/5"}, "workflow"},
+		{"discussion with PR URL", []string{"discussion", "https://github.com/owner/repo/pull/42"}, "discussion"},
+		{"issue with delimiter and PR URL", []string{"issue", "--", "https://github.com/owner/repo/pull/42"}, "issue"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got, ok, err := transformURLArgs(tt.args)
+			if err == nil {
+				t.Fatal("expected error")
+			}
+			if ok || got != nil {
+				t.Errorf("got %v, ok=%v, want nil,false", got, ok)
+			}
+			if !strings.Contains(err.Error(), strconv.Quote(tt.sub)) {
+				t.Errorf("error %q does not name subcommand %q", err, tt.sub)
+			}
+		})
 	}
 }
