@@ -1,5 +1,12 @@
 # Changelog
 
+## [v0.11.1](https://github.com/k1LoW/gh-wait/compare/v0.11.0...v0.11.1) - 2026-12-18
+
+### New Features 🎉
+- fix: accept a URL after the matching subcommand by @k1LoW in https://github.com/k1LoW/gh-wait/pull/80
+### Other Changes
+- fix: drop embedded ListOptions from struct literals to satisfy modernize lint by @k1LoW in https://github.com/k1LoW/gh-wait/pull/77
+
 ## [v0.11.0](https://github.com/k1LoW/gh-wait/compare/v0.10.8...v0.11.0) - 2026-12-16
 
 ### New Features 🎉
