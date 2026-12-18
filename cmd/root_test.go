@@ -187,6 +187,18 @@ func TestTransformURLArgs(t *testing.T) {
 			true,
 		},
 		{
+			"URL as value of a value-taking flag is not rewritten",
+			[]string{"pr", "42", "--ignore-user", "https://github.com/other/project/pull/7", "--approved"},
+			nil,
+			false,
+		},
+		{
+			"URL as flag value is skipped, positional URL is used",
+			[]string{"--ignore-user", "https://github.com/x/y/pull/7", "https://github.com/o/r/pull/1"},
+			[]string{"--ignore-user", "https://github.com/x/y/pull/7", "pr", "1", "--repo", "github.com/o/r", "--url", "https://github.com/o/r/pull/1"},
+			true,
+		},
+		{
 			"Only flags",
 			[]string{"--foreground"},
 			nil,

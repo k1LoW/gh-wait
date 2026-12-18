@@ -154,11 +154,19 @@ func Execute() {
 // A subcommand that does not match the URL kind (e.g. "issue <PR URL>") is an
 // error rather than being silently rerouted.
 func transformURLArgs(args []string) ([]string, bool, error) {
-	// Scan all non-flag arguments for a GitHub URL. We skip anything
-	// starting with "-" (flags and their values) and try parseGitHubURL
-	// on each candidate. This avoids fragile heuristics about which
-	// flags are boolean vs value-bearing.
+	// Scan all non-flag arguments for a GitHub URL. We skip flags and the
+	// values of value-taking flags (valueFlags), so that a URL given as a flag
+	// value, e.g. "--ignore-user <URL>", is never rewritten into a target.
+	skipNext := false
 	for i, a := range args {
+		if skipNext {
+			skipNext = false
+			continue
+		}
+		if slices.Contains(valueFlags, a) {
+			skipNext = true
+			continue
+		}
 		if strings.HasPrefix(a, "-") {
 			continue
 		}
@@ -176,7 +184,7 @@ func transformURLArgs(args []string) ([]string, bool, error) {
 		// Values of value-taking flags are skipped so that e.g.
 		// "--ignore-user pr <URL>" is not mistaken for the pr subcommand.
 		given := ""
-		skipNext := false
+		skipNext = false
 		for _, p := range args[:i] {
 			if skipNext {
 				skipNext = false
