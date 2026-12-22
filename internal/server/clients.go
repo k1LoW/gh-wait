@@ -9,15 +9,18 @@ import (
 	"net/url"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"sync"
 
 	"github.com/cli/go-gh/v2/pkg/auth"
+	"github.com/cli/go-gh/v2/pkg/config"
 	"github.com/google/go-github/v83/github"
 	"github.com/k1LoW/gh-wait/internal/checker"
 	"github.com/k1LoW/gh-wait/internal/rule"
 	factory "github.com/k1LoW/go-github-client/v83/factory"
 	"github.com/shurcooL/githubv4"
+	"gopkg.in/yaml.v3"
 )
 
 // checkerSet maps a rule type ("pr", "issue", ...) to its checker.
@@ -155,17 +158,62 @@ func resolveToken(host, user string) string {
 	if envOrConfig != "" && source != "oauth_token" {
 		return envOrConfig
 	}
-	token := tokenFromGH(host, user)
-	if token == "" && user == "" {
-		token = envOrConfig
+	var token string
+	if user == "" {
+		token = tokenFromGH(host, "")
+		if token == "" {
+			token = envOrConfig
+		}
+	} else {
+		token = tokenForPinnedUser(host, user)
 	}
-	// For a pinned user the host-level oauth_token is deliberately not
-	// returned: it belongs to gh's active account, which `gh auth switch` can
-	// change.
 	if token == "" && actionsHost(host) {
 		token = os.Getenv("GITHUB_TOKEN")
 	}
 	return token
+}
+
+// tokenForPinnedUser returns the token of user, which must not follow
+// `gh auth switch`. The host-level oauth_token is used only while user is gh's
+// active account, which hosts.yml names in the host-level "user" key.
+//
+// For the active account `gh auth token` without --user is asked first,
+// because it reads hosts.yml before the keyring. With --user gh reads the
+// keyring first, so a leftover keyring entry from an earlier secure-storage
+// login would shadow the current hosts.yml token. --user also fails for a
+// hosts.yml that has no users map (written before gh supported multiple
+// accounts).
+func tokenForPinnedUser(host, user string) string {
+	login, cfgToken := activeFromHostsFile(host)
+	if login != user {
+		return tokenFromGH(host, user)
+	}
+	if token := tokenFromGH(host, ""); token != "" {
+		return token
+	}
+	if token := tokenFromGH(host, user); token != "" {
+		return token
+	}
+	return cfgToken
+}
+
+// activeFromHostsFile reads the active login and its token for host from
+// hosts.yml as it is now. config.Read is not used because it loads the file
+// only once per process, and config.ReadFromString expects the "hosts" key
+// that the file itself does not have.
+func activeFromHostsFile(host string) (login, token string) {
+	b, err := os.ReadFile(filepath.Join(config.ConfigDir(), "hosts.yml")) //nolint:gosec
+	if err != nil {
+		return "", ""
+	}
+	var hosts map[string]struct {
+		User       string `yaml:"user"`
+		OAuthToken string `yaml:"oauth_token"`
+	}
+	if err := yaml.Unmarshal(b, &hosts); err != nil {
+		return "", ""
+	}
+	return hosts[host].User, hosts[host].OAuthToken
 }
 
 // tokenFromGH runs `gh auth token` for host, and for user when it is not

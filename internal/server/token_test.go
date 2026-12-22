@@ -445,6 +445,55 @@ func TestResolveTokenFallsBackToConfigWithoutGH(t *testing.T) {
 	}
 }
 
+func writeHostsYML(t *testing.T, body string) {
+	t.Helper()
+	if err := os.WriteFile(filepath.Join(os.Getenv("GH_CONFIG_DIR"), "hosts.yml"), []byte(body), 0o600); err != nil { //nolint:gosec
+		t.Fatal(err)
+	}
+}
+
+func TestResolveTokenPinnedActiveUserPrefersHostsYML(t *testing.T) {
+	stubGHConfig(t, staleHostsYAML)
+	dir := useFakeGH(t)
+	writeHostsYML(t, "ghe.example.com:\n    oauth_token: tok-new\n    user: alice\n")
+	// A leftover keyring entry answers --user, as gh reads the keyring first.
+	setFakeGHToken(t, dir, "user-alice", "tok-keyring-stale")
+	setFakeGHToken(t, dir, "active", "tok-new")
+
+	if got := resolveToken("ghe.example.com", "alice"); got != "tok-new" {
+		t.Errorf("resolveToken(alice) = %q, want tok-new", got)
+	}
+	// Another account is pinned: the active account's token must not be used.
+	if got := resolveToken("ghe.example.com", "carol"); got != "" {
+		t.Errorf("resolveToken(carol) = %q, want \"\"", got)
+	}
+}
+
+func TestResolveTokenPinnedActiveUserWithoutUsersMap(t *testing.T) {
+	stubGHConfig(t, staleHostsYAML)
+	dir := useFakeGH(t)
+	writeHostsYML(t, "ghe.example.com:\n    oauth_token: tok-new\n    user: alice\n")
+	// gh has no users.alice entry, so --user fails.
+	setFakeGHToken(t, dir, "active", "tok-new")
+
+	if got := resolveToken("ghe.example.com", "alice"); got != "tok-new" {
+		t.Errorf("resolveToken(alice) = %q, want tok-new", got)
+	}
+}
+
+func TestResolveTokenPinnedActiveUserWithoutGH(t *testing.T) {
+	stubGHConfig(t, staleHostsYAML)
+	isolateGHAuth(t)
+	writeHostsYML(t, "ghe.example.com:\n    oauth_token: tok-file\n    user: alice\n")
+
+	if got := resolveToken("ghe.example.com", "alice"); got != "tok-file" {
+		t.Errorf("resolveToken(alice) = %q, want tok-file", got)
+	}
+	if got := resolveToken("ghe.example.com", "carol"); got != "" {
+		t.Errorf("resolveToken(carol) = %q, want \"\"", got)
+	}
+}
+
 func TestResolveTokenEnvWinsWithoutRunningGH(t *testing.T) {
 	tests := []struct {
 		host, env string
