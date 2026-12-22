@@ -122,24 +122,31 @@ func clientConfig(host string, isDefault bool) (token, v3ep, v4ep string, err er
 	} else {
 		v3ep, v4ep = apiEndpoints(host)
 	}
-	token, _ = auth.TokenForHost(host)
+	token = resolveToken(host)
 	if actionsHost(host) {
 		// On GitHub Actions the runner's GitHub Enterprise host is configured
-		// by GITHUB_API_URL and GITHUB_TOKEN rather than by gh's own config.
-		// Read the variables directly: go-github-client ignores them unless
-		// its own default host is github.com.
+		// by GITHUB_API_URL rather than by gh's own config. Read the variables
+		// directly, because go-github-client ignores them unless its own
+		// default host is github.com.
 		v3ep = strings.TrimSuffix(os.Getenv("GITHUB_API_URL"), "/")
 		if gql := os.Getenv("GITHUB_GRAPHQL_URL"); gql != "" {
 			v4ep = strings.TrimSuffix(gql, "/")
-		}
-		if token == "" {
-			token = os.Getenv("GITHUB_TOKEN")
 		}
 	}
 	if token == "" && !isDefault {
 		return "", "", "", fmt.Errorf("no credentials found for %s (run `gh auth login --hostname %s`)", host, host)
 	}
 	return token, v3ep, v4ep, nil
+}
+
+// resolveToken returns the token gh has for host right now. For an expiring
+// token, gh refreshes it before returning it.
+func resolveToken(host string) string {
+	token, _ := auth.TokenForHost(host)
+	if token == "" && actionsHost(host) {
+		token = os.Getenv("GITHUB_TOKEN")
+	}
+	return token
 }
 
 // actionsHost reports whether host is the GitHub Enterprise host that
@@ -197,15 +204,26 @@ func newGitHubCheckerSet(ctx context.Context, host string, isDefault bool) (chec
 	if err != nil {
 		return nil, err
 	}
-	return buildCheckerSet(ctx, host, token, v3ep, v4ep)
+	var src *tokenSource
+	if token != "" {
+		src = newTokenSource(token, func() string {
+			t := resolveToken(host)
+			if t == "" {
+				slog.Warn("no token found, keeping the previous one", "host", host, "hint", "run `gh auth login --hostname "+host+"`")
+			}
+			return t
+		})
+	}
+	return buildCheckerSet(ctx, host, src, v3ep, v4ep)
 }
 
 // buildCheckerSet builds the checkers for host from explicit credentials and
-// endpoints.
-func buildCheckerSet(ctx context.Context, host, token, v3ep, v4ep string) (checkerSet, error) {
+// endpoints. A nil src leaves authentication to go-github-client, which falls
+// back to GitHub App credentials.
+func buildCheckerSet(ctx context.Context, host string, src *tokenSource, v3ep, v4ep string) (checkerSet, error) {
 	opts := []factory.Option{factory.Endpoint(v3ep)}
-	if token != "" {
-		opts = append(opts, factory.Token(token))
+	if src != nil {
+		opts = append(opts, factory.HTTPClient(newTokenHTTPClient(src)))
 	}
 
 	ghClient, err := factory.NewGithubClient(opts...)
