@@ -684,9 +684,7 @@ func checkRule(ctx context.Context, state *State, c checker.Checker, act map[str
 		untilMatched, untilSelfFiltered, err := c.CheckState(ctx, r, r.Until)
 		if err != nil {
 			slog.Error("until check failed", "rule_id", r.ID, "error", err)
-			if isFirstCheck {
-				state.updateLastCheckedAt(r.ID, time.Time{})
-			}
+			state.updateLastCheckedAt(r.ID, r.LastCheckedAt)
 			r.Seeding = false
 			return
 		}
@@ -716,9 +714,7 @@ func checkRule(ctx context.Context, state *State, c checker.Checker, act map[str
 	state.syncFiredStates(r)
 	if err != nil {
 		slog.Error("check failed", "rule_id", r.ID, "error", err)
-		if isFirstCheck {
-			state.updateLastCheckedAt(r.ID, time.Time{})
-		}
+		state.updateLastCheckedAt(r.ID, r.LastCheckedAt)
 		return
 	}
 	if matched {

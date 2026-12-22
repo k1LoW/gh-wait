@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"os/exec"
 	"strings"
 	"sync"
 
@@ -122,24 +123,58 @@ func clientConfig(host string, isDefault bool) (token, v3ep, v4ep string, err er
 	} else {
 		v3ep, v4ep = apiEndpoints(host)
 	}
-	token, _ = auth.TokenForHost(host)
+	token = resolveToken(host, "")
 	if actionsHost(host) {
 		// On GitHub Actions the runner's GitHub Enterprise host is configured
-		// by GITHUB_API_URL and GITHUB_TOKEN rather than by gh's own config.
-		// Read the variables directly: go-github-client ignores them unless
-		// its own default host is github.com.
+		// by GITHUB_API_URL rather than by gh's own config. Read the variables
+		// directly, because go-github-client ignores them unless its own
+		// default host is github.com.
 		v3ep = strings.TrimSuffix(os.Getenv("GITHUB_API_URL"), "/")
 		if gql := os.Getenv("GITHUB_GRAPHQL_URL"); gql != "" {
 			v4ep = strings.TrimSuffix(gql, "/")
-		}
-		if token == "" {
-			token = os.Getenv("GITHUB_TOKEN")
 		}
 	}
 	if token == "" && !isDefault {
 		return "", "", "", fmt.Errorf("no credentials found for %s (run `gh auth login --hostname %s`)", host, host)
 	}
 	return token, v3ep, v4ep, nil
+}
+
+// resolveToken returns the token gh has for host right now, for user or,
+// when user is empty, for gh's active account. For an expiring token, gh
+// refreshes it before returning it.
+func resolveToken(host, user string) string {
+	var token string
+	if user == "" {
+		token, _ = auth.TokenForHost(host)
+	} else {
+		token = tokenForUser(host, user)
+	}
+	if token == "" && actionsHost(host) {
+		token = os.Getenv("GITHUB_TOKEN")
+	}
+	return token
+}
+
+// tokenForUser is auth.TokenForHost for one account. go-gh has no way to name
+// the account, so gh is run the same way go-gh runs it, with --user added.
+func tokenForUser(host, user string) string {
+	if token, _ := auth.TokenFromEnvOrConfig(host); token != "" {
+		return token
+	}
+	ghExe := os.Getenv("GH_PATH")
+	if ghExe == "" {
+		p, err := exec.LookPath("gh")
+		if err != nil {
+			return ""
+		}
+		ghExe = p
+	}
+	out, err := exec.Command(ghExe, "auth", "token", "--secure-storage", "--hostname", host, "--user", user).Output() //nolint:gosec
+	if err != nil {
+		return ""
+	}
+	return strings.TrimSpace(string(out))
 }
 
 // actionsHost reports whether host is the GitHub Enterprise host that
@@ -197,15 +232,26 @@ func newGitHubCheckerSet(ctx context.Context, host string, isDefault bool) (chec
 	if err != nil {
 		return nil, err
 	}
-	return buildCheckerSet(ctx, host, token, v3ep, v4ep)
+	var src *tokenSource
+	if token != "" {
+		src = newTokenSource(token, func(user string) string {
+			t := resolveToken(host, user)
+			if t == "" {
+				slog.Warn("no token found, keeping the previous one", "host", host, "user", user, "hint", "run `gh auth login --hostname "+host+"`")
+			}
+			return t
+		})
+	}
+	return buildCheckerSet(ctx, host, src, v3ep, v4ep)
 }
 
 // buildCheckerSet builds the checkers for host from explicit credentials and
-// endpoints.
-func buildCheckerSet(ctx context.Context, host, token, v3ep, v4ep string) (checkerSet, error) {
+// endpoints. A nil src leaves authentication to go-github-client, which falls
+// back to GitHub App credentials.
+func buildCheckerSet(ctx context.Context, host string, src *tokenSource, v3ep, v4ep string) (checkerSet, error) {
 	opts := []factory.Option{factory.Endpoint(v3ep)}
-	if token != "" {
-		opts = append(opts, factory.Token(token))
+	if src != nil {
+		opts = append(opts, factory.HTTPClient(newTokenHTTPClient(src)))
 	}
 
 	ghClient, err := factory.NewGithubClient(opts...)
@@ -218,6 +264,9 @@ func buildCheckerSet(ctx context.Context, host, token, v3ep, v4ep string) (check
 	if u, _, err := ghClient.Users.Get(ctx, ""); err == nil {
 		currentUser = u.GetLogin()
 		slog.Info("authenticated user", "host", host, "login", currentUser)
+		if src != nil {
+			src.pin(currentUser)
+		}
 	} else if selfFilterUnsupported(err) {
 		slog.Warn("failed to get authenticated user, self-filtering disabled", "host", host, "error", err)
 	} else {

@@ -365,7 +365,7 @@ func TestBuildCheckerSetUsesEndpointAndToken(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	set, err := buildCheckerSet(context.Background(), "ghe.example.com", "secret", srv.URL+"/", srv.URL+"/graphql")
+	set, err := buildCheckerSet(context.Background(), "ghe.example.com", staticTokenSource("secret"), srv.URL+"/", srv.URL+"/graphql")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -382,7 +382,7 @@ func TestBuildCheckerSetUsesEndpointAndToken(t *testing.T) {
 func TestBuildCheckerSetRetriesTransientUserFailure(t *testing.T) {
 	srv, calls := userServer(t, http.StatusTooManyRequests)
 	pool := newCheckerPool(context.Background(), "ghe.example.com", func(ctx context.Context, host string, _ bool) (checkerSet, error) {
-		return buildCheckerSet(ctx, host, "secret", srv.URL+"/", srv.URL+"/graphql")
+		return buildCheckerSet(ctx, host, staticTokenSource("secret"), srv.URL+"/", srv.URL+"/graphql")
 	})
 	if _, err := pool.set("ghe.example.com"); err == nil {
 		t.Fatal("expected the transient failure to be reported, not cached")
@@ -401,7 +401,7 @@ func TestBuildCheckerSetPermanentUserFailureDisablesSelfFilter(t *testing.T) {
 		fmt.Fprint(w, `{"message":"Resource not accessible by integration"}`)
 	}))
 	defer srv.Close()
-	if _, err := buildCheckerSet(context.Background(), "ghe.example.com", "secret", srv.URL+"/", srv.URL+"/graphql"); err != nil {
+	if _, err := buildCheckerSet(context.Background(), "ghe.example.com", staticTokenSource("secret"), srv.URL+"/", srv.URL+"/graphql"); err != nil {
 		t.Fatalf("an installation token must still build a set: %v", err)
 	}
 }
