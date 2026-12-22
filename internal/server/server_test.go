@@ -390,6 +390,30 @@ func TestCheckRulesFirstCheckSetsSeeding(t *testing.T) {
 	}
 }
 
+func TestCheckRulesErrorKeepsSinceTime(t *testing.T) {
+	prevChecked := time.Now().Add(-time.Hour).Round(0)
+	for _, tt := range []struct {
+		name string
+		rule *rule.WatchRule
+	}{
+		{"conditions", &rule.WatchRule{ID: "r1", Type: "issue", Status: "watching", Conditions: []string{"commented"}, LastCheckedAt: prevChecked}},
+		{"until", &rule.WatchRule{ID: "r1", Type: "issue", Status: "watching", Until: []string{"closed"}, LastCheckedAt: prevChecked}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			s := NewState(0)
+			s.AddRule(tt.rule)
+			checkers := map[string]checker.Checker{"issue": &mockChecker{err: fmt.Errorf("401 Bad credentials")}}
+			CheckRules(context.Background(), s, checkers, map[string]action.Action{})
+
+			// A failed poll must not move the window of the next poll past
+			// events that arrived before it.
+			if got := s.Rules()[0].LastCheckedAt; !got.Equal(prevChecked) {
+				t.Errorf("LastCheckedAt = %v, want %v", got, prevChecked)
+			}
+		})
+	}
+}
+
 func TestCheckRulesFirstCheckErrorRetriesSeeding(t *testing.T) {
 	s := NewState(0)
 	s.AddRule(&rule.WatchRule{
