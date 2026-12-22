@@ -177,24 +177,19 @@ func resolveToken(host, user string) string {
 // `gh auth switch`. The host-level oauth_token is used only while user is gh's
 // active account, which hosts.yml names in the host-level "user" key.
 //
-// For the active account `gh auth token` without --user is asked first,
-// because it reads hosts.yml before the keyring. With --user gh reads the
-// keyring first, so a leftover keyring entry from an earlier secure-storage
-// login would shadow the current hosts.yml token. --user also fails for a
-// hosts.yml that has no users map (written before gh supported multiple
-// accounts).
+// That token comes from the same hosts.yml snapshot that named the account,
+// so a `gh auth switch` between two reads cannot pair user with another
+// account's token, which a `gh auth token` run without --user could. It also
+// wins over --user, which reads the keyring first, so a leftover keyring entry
+// from an earlier secure-storage login cannot shadow the current hosts.yml
+// token. --user also fails for a hosts.yml that has no users map (written
+// before gh supported multiple accounts).
 func tokenForPinnedUser(host, user string) string {
 	login, cfgToken := activeFromHostsFile(host)
-	if login != user {
-		return tokenFromGH(host, user)
+	if login == user && cfgToken != "" {
+		return cfgToken
 	}
-	if token := tokenFromGH(host, ""); token != "" {
-		return token
-	}
-	if token := tokenFromGH(host, user); token != "" {
-		return token
-	}
-	return cfgToken
+	return tokenFromGH(host, user)
 }
 
 // activeFromHostsFile reads the active login and its token for host from
