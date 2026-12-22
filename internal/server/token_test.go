@@ -7,7 +7,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
-	"path/filepath"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -312,20 +311,42 @@ func TestBuildCheckerSetPinsAuthenticatedUser(t *testing.T) {
 	}
 }
 
+// fakeGHEnv makes the test binary act as gh. A shell script would do, but
+// Windows cannot execute one.
+const fakeGHEnv = "GH_WAIT_TEST_FAKE_GH"
+
+func TestMain(m *testing.M) {
+	if os.Getenv(fakeGHEnv) == "1" {
+		os.Exit(fakeGH(os.Args[1:]))
+	}
+	os.Exit(m.Run())
+}
+
+// fakeGH answers `gh auth token` for an active account and for alice, and
+// fails for any other --user, as gh does for an account it is not logged in
+// to.
+func fakeGH(args []string) int {
+	for i, a := range args {
+		if a == "--user" && i+1 < len(args) {
+			if args[i+1] != "alice" {
+				return 1
+			}
+			fmt.Println("tok-alice")
+			return 0
+		}
+	}
+	fmt.Println("tok-active")
+	return 0
+}
+
 func TestResolveTokenForUser(t *testing.T) {
 	isolateGHAuth(t)
-	gh := filepath.Join(t.TempDir(), "gh")
-	script := `#!/bin/sh
-case "$*" in
-  *"--user alice"*) echo tok-alice ;;
-  *"--user"*) exit 1 ;;
-  *) echo tok-active ;;
-esac
-`
-	if err := os.WriteFile(gh, []byte(script), 0o700); err != nil { //nolint:gosec
+	exe, err := os.Executable()
+	if err != nil {
 		t.Fatal(err)
 	}
-	t.Setenv("GH_PATH", gh)
+	t.Setenv(fakeGHEnv, "1")
+	t.Setenv("GH_PATH", exe)
 
 	if got := resolveToken("ghe.example.com", "alice"); got != "tok-alice" {
 		t.Errorf("resolveToken(alice) = %q, want tok-alice", got)
