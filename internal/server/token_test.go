@@ -2,10 +2,14 @@ package server
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -13,7 +17,16 @@ import (
 )
 
 func staticTokenSource(token string) *tokenSource {
-	return newTokenSource(token, func() string { return token })
+	return newTokenSource(token, func(string) string { return token })
+}
+
+func tokenOf(t *testing.T, s *tokenSource) string {
+	t.Helper()
+	token, err := s.Token(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	return token
 }
 
 // fakeClock is a settable clock for tokenSource.
@@ -27,7 +40,7 @@ func (c *fakeClock) advance(d time.Duration) { c.t = c.t.Add(d) }
 func newTestTokenSource(initial string, resolved ...string) (*tokenSource, *fakeClock, *int) {
 	clock := &fakeClock{t: time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)}
 	calls := 0
-	s := newTokenSource(initial, func() string {
+	s := newTokenSource(initial, func(string) string {
 		calls++
 		if len(resolved) == 0 {
 			return ""
@@ -46,7 +59,7 @@ func newTestTokenSource(initial string, resolved ...string) (*tokenSource, *fake
 func TestTokenSourceReusesTokenWithinTTL(t *testing.T) {
 	s, clock, calls := newTestTokenSource("t1", "t2")
 	clock.advance(tokenTTL - time.Second)
-	if got := s.Token(); got != "t1" {
+	if got := tokenOf(t, s); got != "t1" {
 		t.Errorf("Token() = %q, want t1", got)
 	}
 	if *calls != 0 {
@@ -57,10 +70,10 @@ func TestTokenSourceReusesTokenWithinTTL(t *testing.T) {
 func TestTokenSourceResolvesAfterTTL(t *testing.T) {
 	s, clock, calls := newTestTokenSource("t1", "t2", "t3")
 	clock.advance(tokenTTL)
-	if got := s.Token(); got != "t2" {
+	if got := tokenOf(t, s); got != "t2" {
 		t.Errorf("Token() = %q, want t2", got)
 	}
-	if got := s.Token(); got != "t2" {
+	if got := tokenOf(t, s); got != "t2" {
 		t.Errorf("Token() right after resolving = %q, want t2", got)
 	}
 	if *calls != 1 {
@@ -71,7 +84,7 @@ func TestTokenSourceResolvesAfterTTL(t *testing.T) {
 func TestTokenSourceResolvesWhenClockGoesBack(t *testing.T) {
 	s, clock, _ := newTestTokenSource("t1", "t2")
 	clock.advance(-time.Hour)
-	if got := s.Token(); got != "t2" {
+	if got := tokenOf(t, s); got != "t2" {
 		t.Errorf("Token() = %q, want t2", got)
 	}
 }
@@ -79,10 +92,10 @@ func TestTokenSourceResolvesWhenClockGoesBack(t *testing.T) {
 func TestTokenSourceKeepsTokenWhenResolveFails(t *testing.T) {
 	s, clock, calls := newTestTokenSource("t1")
 	clock.advance(tokenTTL)
-	if got := s.Token(); got != "t1" {
+	if got := tokenOf(t, s); got != "t1" {
 		t.Errorf("Token() = %q, want t1", got)
 	}
-	if got := s.Token(); got != "t1" {
+	if got := tokenOf(t, s); got != "t1" {
 		t.Errorf("Token() = %q, want t1", got)
 	}
 	if *calls != 1 {
@@ -93,7 +106,7 @@ func TestTokenSourceKeepsTokenWhenResolveFails(t *testing.T) {
 func TestTokenSourceResolvesAfterReject(t *testing.T) {
 	s, _, _ := newTestTokenSource("t1", "t2")
 	s.reject("t1")
-	if got := s.Token(); got != "t2" {
+	if got := tokenOf(t, s); got != "t2" {
 		t.Errorf("Token() = %q, want t2", got)
 	}
 }
@@ -101,12 +114,12 @@ func TestTokenSourceResolvesAfterReject(t *testing.T) {
 func TestTokenSourceIgnoresRejectOfReplacedToken(t *testing.T) {
 	s, clock, calls := newTestTokenSource("t1", "t2", "t3")
 	clock.advance(tokenTTL)
-	if got := s.Token(); got != "t2" {
+	if got := tokenOf(t, s); got != "t2" {
 		t.Fatalf("Token() = %q, want t2", got)
 	}
 	// A request sent with t1 before the resolve comes back rejected.
 	s.reject("t1")
-	if got := s.Token(); got != "t2" {
+	if got := tokenOf(t, s); got != "t2" {
 		t.Errorf("Token() = %q, want t2", got)
 	}
 	if *calls != 1 {
@@ -234,5 +247,93 @@ func TestNewGitHubCheckerSetResolvesTokenAgain(t *testing.T) {
 	defer mu.Unlock()
 	if last := got[len(got)-1]; last != "token new" {
 		t.Errorf("Authorization headers = %v, want the last one to be %q", got, "token new")
+	}
+}
+
+func TestTokenSourceHonorsContextWhileResolving(t *testing.T) {
+	release := make(chan struct{})
+	var calls atomic.Int32
+	s := newTokenSource("t1", func(string) string {
+		calls.Add(1)
+		<-release
+		return "t2"
+	})
+	s.reject("t1")
+
+	var wg sync.WaitGroup
+	for range 3 {
+		wg.Go(func() {
+			ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+			defer cancel()
+			start := time.Now()
+			if _, err := s.Token(ctx); !errors.Is(err, context.DeadlineExceeded) {
+				t.Errorf("err = %v, want context.DeadlineExceeded", err)
+			}
+			if d := time.Since(start); d > time.Second {
+				t.Errorf("Token returned after %v, want it to stop at the context deadline", d)
+			}
+		})
+	}
+	wg.Wait()
+
+	close(release)
+	if got := tokenOf(t, s); got != "t2" {
+		t.Errorf("Token() after gh finished = %q, want t2", got)
+	}
+	if n := calls.Load(); n != 1 {
+		t.Errorf("resolve calls = %d, want 1 (concurrent callers share one gh run)", n)
+	}
+}
+
+func TestBuildCheckerSetPinsAuthenticatedUser(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprint(w, `{"login":"alice"}`)
+	}))
+	defer srv.Close()
+
+	var mu sync.Mutex
+	var users []string
+	src := newTokenSource("t1", func(user string) string {
+		mu.Lock()
+		defer mu.Unlock()
+		users = append(users, user)
+		return "t2"
+	})
+	if _, err := buildCheckerSet(context.Background(), "ghe.example.com", src, srv.URL+"/", srv.URL+"/graphql"); err != nil {
+		t.Fatal(err)
+	}
+	src.reject("t1")
+	_ = tokenOf(t, src)
+
+	mu.Lock()
+	defer mu.Unlock()
+	if fmt.Sprint(users) != "[alice]" {
+		t.Errorf("resolved for %v, want [alice], the login the checkers filter as self", users)
+	}
+}
+
+func TestResolveTokenForUser(t *testing.T) {
+	isolateGHAuth(t)
+	gh := filepath.Join(t.TempDir(), "gh")
+	script := `#!/bin/sh
+case "$*" in
+  *"--user alice"*) echo tok-alice ;;
+  *"--user"*) exit 1 ;;
+  *) echo tok-active ;;
+esac
+`
+	if err := os.WriteFile(gh, []byte(script), 0o700); err != nil { //nolint:gosec
+		t.Fatal(err)
+	}
+	t.Setenv("GH_PATH", gh)
+
+	if got := resolveToken("ghe.example.com", "alice"); got != "tok-alice" {
+		t.Errorf("resolveToken(alice) = %q, want tok-alice", got)
+	}
+	if got := resolveToken("ghe.example.com", ""); got != "tok-active" {
+		t.Errorf("resolveToken(\"\") = %q, want tok-active", got)
+	}
+	if got := resolveToken("ghe.example.com", "bob"); got != "" {
+		t.Errorf("resolveToken(bob) = %q, want \"\" rather than the active account's token", got)
 	}
 }
