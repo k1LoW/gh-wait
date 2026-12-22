@@ -148,6 +148,7 @@ func isolateGHAuth(t *testing.T) {
 		t.Setenv(k, "")
 	}
 	t.Setenv("GH_PATH", filepath.Join(t.TempDir(), "no-gh"))
+	t.Setenv("GH_CONFIG_DIR", t.TempDir())
 }
 
 func TestClientConfig(t *testing.T) {
