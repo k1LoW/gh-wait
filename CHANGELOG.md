@@ -1,5 +1,12 @@
 # Changelog
 
+## [v0.11.2](https://github.com/k1LoW/gh-wait/compare/v0.11.1...v0.11.2) - 2026-12-22
+
+### Dependency Updates ⬆️
+- chore(deps): bump softprops/action-gh-release from 3.0.5 to 3.0.6 in the dependencies group by @dependabot[bot] in https://github.com/k1LoW/gh-wait/pull/81
+### Other Changes
+- fix(server): resolve the gh token again for expiring tokens by @k1LoW in https://github.com/k1LoW/gh-wait/pull/82
+
 ## [v0.11.1](https://github.com/k1LoW/gh-wait/compare/v0.11.0...v0.11.1) - 2026-12-18
 
 ### New Features 🎉
