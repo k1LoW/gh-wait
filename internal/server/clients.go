@@ -143,25 +143,34 @@ func clientConfig(host string, isDefault bool) (token, v3ep, v4ep string, err er
 // resolveToken returns the token gh has for host right now, for user or,
 // when user is empty, for gh's active account. For an expiring token, gh
 // refreshes it before returning it.
+//
+// config.Reload is not used to refresh go-gh's cache. A fresh host-level
+// oauth_token belongs to gh's active account, so a pinned source would follow
+// `gh auth switch` while the checkers keep filtering the pinned login as self.
 func resolveToken(host, user string) string {
-	var token string
-	if user == "" {
-		token, _ = auth.TokenForHost(host)
-	} else {
-		token = tokenForUser(host, user)
+	envOrConfig, source := auth.TokenFromEnvOrConfig(host)
+	// A config value comes from go-gh's process-wide cache, which config.Read
+	// loads only once, so a token gh has since replaced in hosts.yml would be
+	// used until restart. gh reads the current file on every run.
+	if envOrConfig != "" && source != "oauth_token" {
+		return envOrConfig
 	}
+	token := tokenFromGH(host, user)
+	if token == "" && user == "" {
+		token = envOrConfig
+	}
+	// For a pinned user the host-level oauth_token is deliberately not
+	// returned: it belongs to gh's active account, which `gh auth switch` can
+	// change.
 	if token == "" && actionsHost(host) {
 		token = os.Getenv("GITHUB_TOKEN")
 	}
 	return token
 }
 
-// tokenForUser is auth.TokenForHost for one account. go-gh has no way to name
-// the account, so gh is run the same way go-gh runs it, with --user added.
-func tokenForUser(host, user string) string {
-	if token, _ := auth.TokenFromEnvOrConfig(host); token != "" {
-		return token
-	}
+// tokenFromGH runs `gh auth token` for host, and for user when it is not
+// empty. It returns "" when gh is not found or has no token.
+func tokenFromGH(host, user string) string {
 	ghExe := os.Getenv("GH_PATH")
 	if ghExe == "" {
 		p, err := exec.LookPath("gh")
@@ -170,7 +179,13 @@ func tokenForUser(host, user string) string {
 		}
 		ghExe = p
 	}
-	out, err := exec.Command(ghExe, "auth", "token", "--secure-storage", "--hostname", host, "--user", user).Output() //nolint:gosec
+	// --secure-storage is not passed: with it gh reads only the keyring and
+	// never sees a token kept in hosts.yml.
+	args := []string{"auth", "token", "--hostname", host}
+	if user != "" {
+		args = append(args, "--user", user)
+	}
+	out, err := exec.Command(ghExe, args...).Output() //nolint:gosec
 	if err != nil {
 		return ""
 	}
