@@ -67,14 +67,23 @@ func TestCheckerPoolPerHost(t *testing.T) {
 		t.Error("expected error for unknown rule type")
 	}
 
-	// Failures are not cached.
+	// Failures are retried after the retry interval.
+	clock := &fakeClock{t: time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)}
+	p.now = clock.now
 	for range 2 {
 		if _, err := p.checkerFor(&rule.WatchRule{Type: "pr", Host: "broken.example.com"}); err == nil {
 			t.Error("expected error for host without credentials")
 		}
 	}
+	if n := len(created); n != 3 {
+		t.Errorf("failed host should back off, created = %v", created)
+	}
+	clock.advance(checkerBuildRetryInterval)
+	if _, err := p.checkerFor(&rule.WatchRule{Type: "pr", Host: "broken.example.com"}); err == nil {
+		t.Error("expected error for host without credentials")
+	}
 	if n := len(created); n != 4 {
-		t.Errorf("failed host should be retried, created = %v", created)
+		t.Errorf("failed host should be retried after the interval, created = %v", created)
 	}
 }
 
@@ -385,9 +394,18 @@ func TestBuildCheckerSetRetriesTransientUserFailure(t *testing.T) {
 	pool := newCheckerPool(context.Background(), "ghe.example.com", func(ctx context.Context, host string, _ bool) (checkerSet, error) {
 		return buildCheckerSet(ctx, host, staticTokenSource("secret"), srv.URL+"/", srv.URL+"/graphql")
 	})
+	clock := &fakeClock{t: time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)}
+	pool.now = clock.now
 	if _, err := pool.set("ghe.example.com"); err == nil {
-		t.Fatal("expected the transient failure to be reported, not cached")
+		t.Fatal("expected the transient failure to be reported")
 	}
+	if _, err := pool.set("ghe.example.com"); err == nil {
+		t.Fatal("expected the failure to be remembered within the retry interval")
+	}
+	if atomic.LoadInt32(calls) != 1 {
+		t.Errorf("/user calls = %d, want 1 during backoff", *calls)
+	}
+	clock.advance(checkerBuildRetryInterval)
 	if _, err := pool.set("ghe.example.com"); err != nil {
 		t.Fatal(err)
 	}
@@ -459,5 +477,143 @@ func TestActionsHostDoesNotAliasGHESAPISubdomain(t *testing.T) {
 	t.Setenv("GITHUB_API_URL", "https://api.tenant.ghe.com")
 	if !actionsHost("tenant.ghe.com") {
 		t.Error("api.tenant.ghe.com is the API host of tenant.ghe.com")
+	}
+}
+
+func newBackoffPool(newSet func(context.Context, string, bool) (checkerSet, error)) (*checkerPool, *fakeClock) {
+	clock := &fakeClock{t: time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)}
+	p := newCheckerPool(context.Background(), "github.com", newSet)
+	p.now = clock.now
+	return p, clock
+}
+
+func TestCheckerPoolBacksOffAfterFailure(t *testing.T) {
+	errBuild := errors.New("boom")
+	var count int
+	failing := true
+	p, clock := newBackoffPool(func(context.Context, string, bool) (checkerSet, error) {
+		count++
+		if failing {
+			return nil, errBuild
+		}
+		return checkerSet{"pr": &stubChecker{}}, nil
+	})
+	if _, err := p.set("github.com"); !errors.Is(err, errBuild) || count != 1 {
+		t.Fatalf("err = %v, count = %d", err, count)
+	}
+	for _, d := range []time.Duration{0, checkerBuildRetryInterval - 1} {
+		clock.t = time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC).Add(d)
+		for range 5 {
+			if _, err := p.set("github.com"); !errors.Is(err, errBuild) {
+				t.Fatalf("err = %v, want it to wrap the original", err)
+			}
+		}
+	}
+	if count != 1 {
+		t.Fatalf("count = %d, want 1 during backoff", count)
+	}
+	clock.advance(1)
+	if _, err := p.set("github.com"); err == nil || count != 2 {
+		t.Fatalf("err = %v, count = %d, want a retry", err, count)
+	}
+	failing = false
+	clock.advance(checkerBuildRetryInterval)
+	if _, err := p.set("github.com"); err != nil || count != 3 {
+		t.Fatalf("err = %v, count = %d", err, count)
+	}
+	if _, err := p.set("github.com"); err != nil || count != 3 {
+		t.Fatalf("err = %v, count = %d, want the cached set", err, count)
+	}
+}
+
+func TestCheckerPoolRetriesWhenClockGoesBack(t *testing.T) {
+	var count int
+	p, clock := newBackoffPool(func(context.Context, string, bool) (checkerSet, error) {
+		count++
+		return nil, errors.New("boom")
+	})
+	_, _ = p.set("github.com")
+	clock.advance(-time.Second)
+	_, _ = p.set("github.com")
+	if count != 2 {
+		t.Errorf("count = %d, want 2", count)
+	}
+}
+
+func TestCheckerPoolBackoffStartsAfterBuildEnds(t *testing.T) {
+	var count int
+	var clock *fakeClock
+	p, c := newBackoffPool(func(context.Context, string, bool) (checkerSet, error) {
+		count++
+		clock.advance(50 * time.Second)
+		return nil, errors.New("boom")
+	})
+	clock = c
+	_, _ = p.set("github.com")
+	clock.advance(30 * time.Second)
+	_, _ = p.set("github.com")
+	if count != 1 {
+		t.Errorf("count = %d, want 1", count)
+	}
+}
+
+func TestCheckerPoolConcurrentFailureBuildsOnce(t *testing.T) {
+	var count atomic.Int32
+	started := make(chan struct{})
+	release := make(chan struct{})
+	p, _ := newBackoffPool(func(context.Context, string, bool) (checkerSet, error) {
+		if count.Add(1) == 1 {
+			close(started)
+		}
+		<-release
+		return nil, errors.New("boom")
+	})
+	var wg sync.WaitGroup
+	var failed atomic.Int32
+	for range 10 {
+		wg.Go(func() {
+			if _, err := p.set("github.com"); err != nil {
+				failed.Add(1)
+			}
+		})
+	}
+	<-started
+	close(release)
+	wg.Wait()
+	if count.Load() != 1 || failed.Load() != 10 {
+		t.Errorf("count = %d, failed = %d, want 1 and 10", count.Load(), failed.Load())
+	}
+}
+
+func TestCheckerPoolFailingHostDoesNotDelayOthers(t *testing.T) {
+	p, _ := newBackoffPool(func(_ context.Context, host string, _ bool) (checkerSet, error) {
+		if host == "broken.example.com" {
+			return nil, errors.New("boom")
+		}
+		return checkerSet{"pr": &stubChecker{}}, nil
+	})
+	if _, err := p.set("broken.example.com"); err == nil {
+		t.Fatal("expected an error")
+	}
+	if _, err := p.set("github.com"); err != nil {
+		t.Fatalf("healthy host: %v", err)
+	}
+	if _, err := p.set("broken.example.com"); err == nil || !strings.Contains(err.Error(), "retrying after") {
+		t.Errorf("broken host err = %v, want it within backoff", err)
+	}
+}
+
+func TestBuildCheckerSetBaseURLWithoutTrailingSlash(t *testing.T) {
+	var path string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		path = r.URL.Path
+		fmt.Fprint(w, `{"login":"me"}`)
+	}))
+	defer srv.Close()
+	if _, err := buildCheckerSet(context.Background(), "ghe.example.com", staticTokenSource("secret"), srv.URL+"/api/v3", srv.URL+"/api/graphql"); err != nil {
+		t.Fatal(err)
+	}
+	if path != "/api/v3/user" {
+		t.Errorf("path = %q, want /api/v3/user", path)
 	}
 }

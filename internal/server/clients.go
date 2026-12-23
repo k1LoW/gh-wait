@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/cli/go-gh/v2/pkg/auth"
 	"github.com/cli/go-gh/v2/pkg/config"
@@ -37,13 +38,24 @@ type checkerPool struct {
 	defaultHost string
 	hosts       map[string]*hostCheckers
 	newSet      func(ctx context.Context, host string, isDefault bool) (checkerSet, error)
+	// now is the wall clock. It is a field so that tests can move time.
+	now           func() time.Time
+	retryInterval time.Duration
 }
+
+// checkerBuildRetryInterval is how long a failed build of a host's checkers is
+// remembered. It is fixed, not exponential, so that the wait after
+// `gh auth login` stays short, and it equals rule.DefaultInterval so a fixed
+// host is picked up within about one default poll.
+const checkerBuildRetryInterval = time.Minute
 
 // hostCheckers holds the checkerSet of one host. Its own lock lets a slow
 // host build its set without blocking checks on other hosts.
 type hostCheckers struct {
-	mu  sync.Mutex
-	set checkerSet
+	mu       sync.Mutex
+	set      checkerSet
+	err      error
+	failedAt time.Time
 }
 
 func newCheckerPool(ctx context.Context, defaultHost string, newSet func(ctx context.Context, host string, isDefault bool) (checkerSet, error)) *checkerPool {
@@ -52,6 +64,10 @@ func newCheckerPool(ctx context.Context, defaultHost string, newSet func(ctx con
 		defaultHost: rule.NormalizeHost(defaultHost),
 		hosts:       make(map[string]*hostCheckers),
 		newSet:      newSet,
+		// Round(0) strips the monotonic reading, which stops while a Mac
+		// sleeps and would make an old failure look recent after waking.
+		now:           func() time.Time { return time.Now().Round(0) },
+		retryInterval: checkerBuildRetryInterval,
 	}
 }
 
@@ -64,8 +80,10 @@ func (p *checkerPool) hostFor(r *rule.WatchRule) string {
 	return p.defaultHost
 }
 
-// set returns the checkerSet for host, creating it on first use. Failures
-// are not cached, so a later check retries (e.g. after `gh auth login`).
+// set returns the checkerSet for host, creating it on first use. A failure is
+// remembered for the retry interval, so that a broken host does not start gh
+// for every rule on every poll. A later check after the interval retries (e.g.
+// after `gh auth login`).
 func (p *checkerPool) set(host string) (checkerSet, error) {
 	p.mu.Lock()
 	h, ok := p.hosts[host]
@@ -80,10 +98,21 @@ func (p *checkerPool) set(host string) (checkerSet, error) {
 	if h.set != nil {
 		return h.set, nil
 	}
+	if h.err != nil {
+		// A clock that went back retries at once.
+		now := p.now()
+		if !now.Before(h.failedAt) && now.Sub(h.failedAt) < p.retryInterval {
+			return nil, fmt.Errorf("%w (retrying after %s)", h.err, h.failedAt.Add(p.retryInterval).Format(time.RFC3339))
+		}
+	}
 	s, err := p.newSet(p.ctx, host, host == p.defaultHost)
 	if err != nil {
+		// Taken after the build, so a slow build does not use up its own backoff.
+		h.err = err
+		h.failedAt = p.now()
 		return nil, err
 	}
+	h.err = nil
 	h.set = s
 	return s, nil
 }
@@ -119,12 +148,17 @@ func apiEndpoints(host string) (v3ep, v4ep string) {
 // be empty only for the default host, where go-github-client then falls back
 // to GitHub App credentials.
 func clientConfig(host string, isDefault bool) (token, v3ep, v4ep string, err error) {
-	if isDefault {
-		// go-github-client resolves only gh's default host, and for
-		// github.com it also honors GITHUB_API_URL and GITHUB_GRAPHQL_URL.
-		_, v3ep, _, v4ep = factory.GetTokenAndEndpoints()
-	} else {
-		v3ep, v4ep = apiEndpoints(host)
+	// The factory is not asked for the endpoints because it also resolves a
+	// token, which can start gh.
+	v3ep, v4ep = apiEndpoints(host)
+	if isDefault && rule.IsDefaultHost(host) {
+		// go-github-client honors these for github.com only.
+		if v := os.Getenv("GITHUB_API_URL"); v != "" {
+			v3ep = v
+		}
+		if v := os.Getenv("GITHUB_GRAPHQL_URL"); v != "" {
+			v4ep = v
+		}
 	}
 	token = resolveToken(host, "")
 	if actionsHost(host) {
@@ -307,12 +341,19 @@ func newGitHubCheckerSet(ctx context.Context, host string, isDefault bool) (chec
 // endpoints. A nil src leaves authentication to go-github-client, which falls
 // back to GitHub App credentials.
 func buildCheckerSet(ctx context.Context, host string, src *tokenSource, v3ep, v4ep string) (checkerSet, error) {
-	opts := []factory.Option{factory.Endpoint(v3ep)}
+	var (
+		ghClient *github.Client
+		err      error
+	)
 	if src != nil {
-		opts = append(opts, factory.HTTPClient(newTokenHTTPClient(src)))
+		// factory.NewGithubClient always resolves a token for gh's default
+		// host first, which can start gh again, so build the client directly.
+		ghClient, err = newGitHubClient(newTokenHTTPClient(src), v3ep)
+	} else {
+		// Only the factory knows the GitHub App flow. It starts gh once more
+		// for the default host; the backoff in checkerPool.set bounds that.
+		ghClient, err = factory.NewGithubClient(factory.Endpoint(v3ep))
 	}
-
-	ghClient, err := factory.NewGithubClient(opts...)
 	if err != nil {
 		return nil, fmt.Errorf("failed to create GitHub client for %s: %w", host, err)
 	}
@@ -344,4 +385,23 @@ func buildCheckerSet(ctx context.Context, host string, src *tokenSource, v3ep, v
 		"workflow":   checker.NewWorkflowChecker(ghClient, currentUser),
 		"discussion": checker.NewDiscussionChecker(v4Client, currentUser),
 	}, nil
+}
+
+// newGitHubClient builds a REST client for v3ep. github.Client.WithEnterpriseURLs
+// is not used because it appends api/v3/ to a base URL that lacks it, which
+// breaks tenancy endpoints.
+func newGitHubClient(httpClient *http.Client, v3ep string) (*github.Client, error) {
+	base, err := url.Parse(v3ep)
+	if err != nil {
+		return nil, err
+	}
+	if !strings.HasSuffix(base.Path, "/") {
+		base.Path += "/"
+	}
+	c := github.NewClient(httpClient)
+	c.BaseURL = base
+	// gh-wait never uploads; this keeps the token from going to
+	// uploads.github.com for an enterprise host.
+	c.UploadURL = base
+	return c, nil
 }

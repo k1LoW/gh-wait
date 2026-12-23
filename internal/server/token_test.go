@@ -334,6 +334,13 @@ const fakeGHDirEnv = "GH_WAIT_TEST_FAKE_GH_DIR"
 // to. It fails for --secure-storage, which models a login kept in hosts.yml
 // with nothing in the keyring.
 func fakeGH(args []string) int {
+	// Log before anything can fail, so that --secure-storage runs are counted.
+	if dir := os.Getenv(fakeGHDirEnv); dir != "" {
+		if f, err := os.OpenFile(filepath.Join(dir, "calls"), os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600); err == nil { //nolint:gosec
+			fmt.Fprintln(f, strings.Join(args, " "))
+			_ = f.Close()
+		}
+	}
 	user := ""
 	for i, a := range args {
 		if a == "--secure-storage" {
@@ -344,10 +351,6 @@ func fakeGH(args []string) int {
 		}
 	}
 	if dir := os.Getenv(fakeGHDirEnv); dir != "" {
-		if f, err := os.OpenFile(filepath.Join(dir, "calls"), os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600); err == nil { //nolint:gosec
-			fmt.Fprintln(f, strings.Join(args, " "))
-			_ = f.Close()
-		}
 		name := "active"
 		if user != "" {
 			name = "user-" + user
@@ -584,5 +587,76 @@ func TestResolveTokenForUser(t *testing.T) {
 	}
 	if got := resolveToken("ghe.example.com", "bob"); got != "" {
 		t.Errorf("resolveToken(bob) = %q, want \"\" rather than the active account's token", got)
+	}
+}
+
+func ghCalls(t *testing.T, dir string) int {
+	t.Helper()
+	b, err := os.ReadFile(filepath.Join(dir, "calls"))
+	if errors.Is(err, os.ErrNotExist) {
+		return 0
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	return len(strings.Split(strings.TrimSpace(string(b)), "\n"))
+}
+
+func TestNewGitHubCheckerSetRunsGHOnceForDefaultHost(t *testing.T) {
+	srv, _ := userServer(t)
+	stubGHConfig(t, "hosts: {}\n")
+	dir := useFakeGH(t)
+	t.Setenv("GH_HOST", "github.com")
+	t.Setenv("GITHUB_API_URL", srv.URL)
+	t.Setenv("GITHUB_GRAPHQL_URL", srv.URL+"/graphql")
+	setFakeGHToken(t, dir, "active", "tok")
+	if _, err := newGitHubCheckerSet(context.Background(), "github.com", true); err != nil {
+		t.Fatal(err)
+	}
+	if n := ghCalls(t, dir); n != 1 {
+		t.Errorf("gh started %d times, want 1", n)
+	}
+}
+
+func TestBuildCheckerSetDoesNotRunGH(t *testing.T) {
+	srv, _ := userServer(t)
+	stubGHConfig(t, "hosts: {}\n")
+	dir := useFakeGH(t)
+	t.Setenv("GH_HOST", "github.com")
+	if _, err := buildCheckerSet(context.Background(), "ghe.example.com", staticTokenSource("secret"), srv.URL+"/", srv.URL+"/graphql"); err != nil {
+		t.Fatal(err)
+	}
+	if n := ghCalls(t, dir); n != 0 {
+		t.Errorf("gh started %d times, want 0", n)
+	}
+}
+
+func TestCheckerPoolStartsGHOncePerRetryIntervalWhileUserIs401(t *testing.T) {
+	srv, _ := userServer(t, 401, 401, 401, 401, 401, 401, 401, 401, 401, 401)
+	stubGHConfig(t, "hosts: {}\n")
+	dir := useFakeGH(t)
+	t.Setenv("GH_HOST", "github.com")
+	t.Setenv("GITHUB_API_URL", srv.URL)
+	setFakeGHToken(t, dir, "active", "tok")
+	clock := &fakeClock{t: time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)}
+	pool := newCheckerPool(context.Background(), "github.com", newGitHubCheckerSet)
+	pool.now = clock.now
+	round := func() {
+		for range 5 {
+			for range 3 {
+				if _, err := pool.checkerFor(&rule.WatchRule{Type: "pr", Host: "github.com"}); err == nil {
+					t.Fatal("expected an error")
+				}
+			}
+		}
+	}
+	round()
+	if n := ghCalls(t, dir); n != 1 {
+		t.Errorf("gh started %d times, want 1", n)
+	}
+	clock.advance(checkerBuildRetryInterval)
+	round()
+	if n := ghCalls(t, dir); n != 2 {
+		t.Errorf("gh started %d times, want 2", n)
 	}
 }
