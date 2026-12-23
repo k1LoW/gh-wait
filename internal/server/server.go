@@ -4,6 +4,7 @@ import (
 	"context"
 	crand "crypto/rand"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"maps"
@@ -615,14 +616,38 @@ func (s *State) ruleLoop(ctx context.Context, id string) {
 	for {
 		select {
 		case <-ticker.C:
-			s.checkSingleRule(ctx, id)
+			if !pollRule(ctx, interval, func() time.Duration { return s.checkSingleRule(ctx, id) }) {
+				return
+			}
 		case <-ctx.Done():
 			return
 		}
 	}
 }
 
-func (s *State) checkSingleRule(ctx context.Context, id string) {
+// pollRule runs check for one tick. A tick refused by the checker backoff
+// would otherwise lose a whole interval even if credentials were fixed
+// meanwhile, so it waits out the remaining backoff and checks once more. It
+// retries only once: following each new backoff window that other rules on
+// the host open would add checks between regular polls. It returns false when
+// ctx ends during the wait.
+func pollRule(ctx context.Context, interval time.Duration, check func() time.Duration) bool {
+	wait := check()
+	if wait <= 0 || wait >= interval {
+		return true
+	}
+	select {
+	case <-time.After(wait):
+	case <-ctx.Done():
+		return false
+	}
+	check()
+	return true
+}
+
+// checkSingleRule checks one rule. It returns how long to wait before trying
+// again when the check was refused by the checker backoff, and 0 otherwise.
+func (s *State) checkSingleRule(ctx context.Context, id string) time.Duration {
 	// Get a clone of the rule
 	s.mu.RLock()
 	var r *rule.WatchRule
@@ -634,16 +659,19 @@ func (s *State) checkSingleRule(ctx context.Context, id string) {
 	}
 	s.mu.RUnlock()
 	if r == nil {
-		return
+		return 0
 	}
 
 	if s.checkers == nil {
-		return
+		return 0
 	}
 	c, err := s.checkers.checkerFor(r)
 	if err != nil {
 		slog.Error("failed to get checker", "rule_id", r.ID, "host", s.checkers.hostFor(r), "error", err)
-		return
+		if bo, ok := errors.AsType[*errCheckerBackoff](err); ok {
+			return bo.wait
+		}
+		return 0
 	}
 
 	now := time.Now()
@@ -651,6 +679,7 @@ func (s *State) checkSingleRule(ctx context.Context, id string) {
 	s.updateLastCheckedAt(r.ID, now)
 
 	checkRule(ctx, s, c, s.actions, r, now, isFirstCheck)
+	return 0
 }
 
 // CheckRules checks all watching rules once (used by tests).

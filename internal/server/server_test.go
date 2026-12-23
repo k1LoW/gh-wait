@@ -938,3 +938,70 @@ func TestStateResolveHostsUnchanged(t *testing.T) {
 	default:
 	}
 }
+
+func TestPollRule(t *testing.T) {
+	const interval = time.Second
+
+	t.Run("a refused tick retries before the next poll", func(t *testing.T) {
+		var calls int
+		start := time.Now()
+		ok := pollRule(context.Background(), interval, func() time.Duration {
+			calls++
+			if calls == 1 {
+				return 20 * time.Millisecond
+			}
+			return 0
+		})
+		if !ok || calls != 2 {
+			t.Errorf("ok = %v, calls = %d, want true and 2", ok, calls)
+		}
+		if d := time.Since(start); d < 20*time.Millisecond || d >= interval {
+			t.Errorf("retried after %v, want the remaining backoff", d)
+		}
+	})
+
+	t.Run("retries only once if the backoff persists", func(t *testing.T) {
+		var calls int
+		pollRule(context.Background(), interval, func() time.Duration {
+			calls++
+			return 10 * time.Millisecond
+		})
+		if calls != 2 {
+			t.Errorf("calls = %d, want 2", calls)
+		}
+	})
+
+	t.Run("no retry without a backoff or when the next poll is sooner", func(t *testing.T) {
+		for _, wait := range []time.Duration{0, interval, 2 * interval} {
+			var calls int
+			pollRule(context.Background(), interval, func() time.Duration {
+				calls++
+				return wait
+			})
+			if calls != 1 {
+				t.Errorf("wait %v: calls = %d, want 1", wait, calls)
+			}
+		}
+	})
+
+	t.Run("canceling during the wait returns promptly", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(context.Background())
+		var calls int
+		done := make(chan bool)
+		go func() {
+			done <- pollRule(ctx, time.Hour, func() time.Duration {
+				calls++
+				return 30 * time.Minute
+			})
+		}()
+		cancel()
+		select {
+		case ok := <-done:
+			if ok || calls != 1 {
+				t.Errorf("ok = %v, calls = %d, want false and 1", ok, calls)
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatal("pollRule did not return after cancel")
+		}
+	})
+}
