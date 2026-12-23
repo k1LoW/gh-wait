@@ -550,7 +550,7 @@ func TestCheckerPoolBackoffStartsAfterBuildEnds(t *testing.T) {
 	})
 	clock = c
 	_, _ = p.set("github.com")
-	clock.advance(30 * time.Second)
+	clock.advance(checkerBuildRetryInterval - time.Second)
 	_, _ = p.set("github.com")
 	if count != 1 {
 		t.Errorf("count = %d, want 1", count)
@@ -615,5 +615,46 @@ func TestBuildCheckerSetBaseURLWithoutTrailingSlash(t *testing.T) {
 	}
 	if path != "/api/v3/user" {
 		t.Errorf("path = %q, want /api/v3/user", path)
+	}
+}
+
+func TestCheckerPoolRecoversAtNextDefaultPoll(t *testing.T) {
+	failing := true
+	var clock *fakeClock
+	p, c := newBackoffPool(func(context.Context, string, bool) (checkerSet, error) {
+		clock.advance(200 * time.Millisecond)
+		if failing {
+			return nil, errors.New("boom")
+		}
+		return checkerSet{"pr": &stubChecker{}}, nil
+	})
+	clock = c
+	_, _ = p.set("github.com")
+	failing = false
+	// The next tick of a default-interval rule is one interval after the
+	// start of the failed build.
+	clock.advance(rule.DefaultInterval - 200*time.Millisecond)
+	if _, err := p.set("github.com"); err != nil {
+		t.Fatalf("the poll one default interval later must rebuild: %v", err)
+	}
+}
+
+func TestCheckerBackoffErrorCarriesWait(t *testing.T) {
+	p, clock := newBackoffPool(func(context.Context, string, bool) (checkerSet, error) {
+		return nil, errors.New("boom")
+	})
+	_, _ = p.set("github.com")
+	clock.advance(10 * time.Second)
+	_, err := p.set("github.com")
+	var bo *errCheckerBackoff
+	if !errors.As(err, &bo) || bo.wait != checkerBuildRetryInterval-10*time.Second {
+		t.Fatalf("err = %v, want a backoff error with the remaining wait", err)
+	}
+}
+
+func TestApiEndpointsTenancyAPIHost(t *testing.T) {
+	v3, v4 := apiEndpoints("api.example.ghe.com")
+	if v3 != "https://api.example.ghe.com" || v4 != "https://api.example.ghe.com/graphql" {
+		t.Errorf("got %q %q", v3, v4)
 	}
 }

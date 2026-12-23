@@ -660,3 +660,17 @@ func TestCheckerPoolStartsGHOncePerRetryIntervalWhileUserIs401(t *testing.T) {
 		t.Errorf("gh started %d times, want 2", n)
 	}
 }
+
+func TestNewGitHubCheckerSetNoTokenRunsGHOnce(t *testing.T) {
+	stubGHConfig(t, "hosts: {}\n")
+	dir := useFakeGH(t)
+	t.Setenv("GH_HOST", "github.com")
+	t.Setenv("GITHUB_APP_ID", "")
+	t.Setenv("GITHUB_APP_PRIVATE_KEY", "")
+	if _, err := newGitHubCheckerSet(context.Background(), "github.com", true); err == nil {
+		t.Fatal("expected an error")
+	}
+	if n := ghCalls(t, dir); n != 1 {
+		t.Errorf("gh started %d times, want 1", n)
+	}
+}

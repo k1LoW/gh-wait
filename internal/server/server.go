@@ -4,6 +4,7 @@ import (
 	"context"
 	crand "crypto/rand"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"maps"
@@ -615,14 +616,26 @@ func (s *State) ruleLoop(ctx context.Context, id string) {
 	for {
 		select {
 		case <-ticker.C:
-			s.checkSingleRule(ctx, id)
+			wait := s.checkSingleRule(ctx, id)
+			// A tick refused by the checker backoff would otherwise lose a
+			// whole interval even if credentials were fixed meanwhile.
+			for wait > 0 && wait < interval {
+				select {
+				case <-time.After(wait):
+				case <-ctx.Done():
+					return
+				}
+				wait = s.checkSingleRule(ctx, id)
+			}
 		case <-ctx.Done():
 			return
 		}
 	}
 }
 
-func (s *State) checkSingleRule(ctx context.Context, id string) {
+// checkSingleRule checks one rule. It returns how long to wait before trying
+// again when the check was refused by the checker backoff, and 0 otherwise.
+func (s *State) checkSingleRule(ctx context.Context, id string) time.Duration {
 	// Get a clone of the rule
 	s.mu.RLock()
 	var r *rule.WatchRule
@@ -634,16 +647,19 @@ func (s *State) checkSingleRule(ctx context.Context, id string) {
 	}
 	s.mu.RUnlock()
 	if r == nil {
-		return
+		return 0
 	}
 
 	if s.checkers == nil {
-		return
+		return 0
 	}
 	c, err := s.checkers.checkerFor(r)
 	if err != nil {
 		slog.Error("failed to get checker", "rule_id", r.ID, "host", s.checkers.hostFor(r), "error", err)
-		return
+		if bo, ok := errors.AsType[*errCheckerBackoff](err); ok {
+			return bo.wait
+		}
+		return 0
 	}
 
 	now := time.Now()
@@ -651,6 +667,7 @@ func (s *State) checkSingleRule(ctx context.Context, id string) {
 	s.updateLastCheckedAt(r.ID, now)
 
 	checkRule(ctx, s, c, s.actions, r, now, isFirstCheck)
+	return 0
 }
 
 // CheckRules checks all watching rules once (used by tests).

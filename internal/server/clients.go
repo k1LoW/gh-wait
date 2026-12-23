@@ -45,9 +45,24 @@ type checkerPool struct {
 
 // checkerBuildRetryInterval is how long a failed build of a host's checkers is
 // remembered. It is fixed, not exponential, so that the wait after
-// `gh auth login` stays short, and it equals rule.DefaultInterval so a fixed
-// host is picked up within about one default poll.
-const checkerBuildRetryInterval = time.Minute
+// `gh auth login` stays short. It is half of rule.DefaultInterval because the
+// failure time is taken after the build: with an equal interval, the next tick
+// of a default-interval rule would land just inside the backoff and recovery
+// would take two polls.
+const checkerBuildRetryInterval = rule.DefaultInterval / 2
+
+// errCheckerBackoff is returned while a host's failed build is remembered.
+type errCheckerBackoff struct {
+	err   error
+	until time.Time
+	wait  time.Duration
+}
+
+func (e *errCheckerBackoff) Error() string {
+	return fmt.Sprintf("%v (retrying after %s)", e.err, e.until.Format(time.RFC3339))
+}
+
+func (e *errCheckerBackoff) Unwrap() error { return e.err }
 
 // hostCheckers holds the checkerSet of one host. Its own lock lets a slow
 // host build its set without blocking checks on other hosts.
@@ -102,7 +117,8 @@ func (p *checkerPool) set(host string) (checkerSet, error) {
 		// A clock that went back retries at once.
 		now := p.now()
 		if !now.Before(h.failedAt) && now.Sub(h.failedAt) < p.retryInterval {
-			return nil, fmt.Errorf("%w (retrying after %s)", h.err, h.failedAt.Add(p.retryInterval).Format(time.RFC3339))
+			until := h.failedAt.Add(p.retryInterval)
+			return nil, &errCheckerBackoff{err: h.err, until: until, wait: until.Sub(now)}
 		}
 	}
 	s, err := p.newSet(p.ctx, host, host == p.defaultHost)
@@ -136,7 +152,9 @@ func apiEndpoints(host string) (v3ep, v4ep string) {
 	case rule.IsDefaultHost(host):
 		return "https://api.github.com", "https://api.github.com/graphql"
 	case auth.IsTenancy(host):
-		// GitHub Enterprise Cloud with data residency (*.ghe.com)
+		// GitHub Enterprise Cloud with data residency (*.ghe.com). GH_HOST may
+		// name the API subdomain, which must not get a second "api.".
+		host = auth.NormalizeHostname(host)
 		return fmt.Sprintf("https://api.%s", host), fmt.Sprintf("https://api.%s/graphql", host)
 	default:
 		// GitHub Enterprise Server
@@ -349,6 +367,10 @@ func buildCheckerSet(ctx context.Context, host string, src *tokenSource, v3ep, v
 		// factory.NewGithubClient always resolves a token for gh's default
 		// host first, which can start gh again, so build the client directly.
 		ghClient, err = newGitHubClient(newTokenHTTPClient(src), v3ep)
+	} else if os.Getenv("GITHUB_APP_ID") == "" || os.Getenv("GITHUB_APP_PRIVATE_KEY") == "" {
+		// gh already had no token and the factory would only look it up again,
+		// starting gh a second time, before failing the same way.
+		err = errors.New("no credentials found")
 	} else {
 		// Only the factory knows the GitHub App flow. It starts gh once more
 		// for the default host; the backoff in checkerPool.set bounds that.
