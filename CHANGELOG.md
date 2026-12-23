@@ -1,5 +1,12 @@
 # Changelog
 
+## [v0.11.3](https://github.com/k1LoW/gh-wait/compare/v0.11.2...v0.11.3) - 2026-12-23
+
+### Fix bug 🐛
+- fix(server): read the gh token from hosts.yml again after it changes by @k1LoW in https://github.com/k1LoW/gh-wait/pull/86
+### Other Changes
+- fix(server): back off rebuilding checkers for a host after a failed build by @k1LoW in https://github.com/k1LoW/gh-wait/pull/88
+
 ## [v0.11.2](https://github.com/k1LoW/gh-wait/compare/v0.11.1...v0.11.2) - 2026-12-22
 
 ### Dependency Updates ⬆️
