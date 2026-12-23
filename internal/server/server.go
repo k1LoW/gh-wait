@@ -619,13 +619,15 @@ func (s *State) ruleLoop(ctx context.Context, id string) {
 			wait := s.checkSingleRule(ctx, id)
 			// A tick refused by the checker backoff would otherwise lose a
 			// whole interval even if credentials were fixed meanwhile.
-			for wait > 0 && wait < interval {
+			// Retry once only: following each new backoff window that other
+			// rules on the host open would add checks between regular polls.
+			if wait > 0 && wait < interval {
 				select {
 				case <-time.After(wait):
 				case <-ctx.Done():
 					return
 				}
-				wait = s.checkSingleRule(ctx, id)
+				s.checkSingleRule(ctx, id)
 			}
 		case <-ctx.Done():
 			return
