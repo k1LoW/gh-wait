@@ -616,23 +616,33 @@ func (s *State) ruleLoop(ctx context.Context, id string) {
 	for {
 		select {
 		case <-ticker.C:
-			wait := s.checkSingleRule(ctx, id)
-			// A tick refused by the checker backoff would otherwise lose a
-			// whole interval even if credentials were fixed meanwhile.
-			// Retry once only: following each new backoff window that other
-			// rules on the host open would add checks between regular polls.
-			if wait > 0 && wait < interval {
-				select {
-				case <-time.After(wait):
-				case <-ctx.Done():
-					return
-				}
-				s.checkSingleRule(ctx, id)
+			if !pollRule(ctx, interval, func() time.Duration { return s.checkSingleRule(ctx, id) }) {
+				return
 			}
 		case <-ctx.Done():
 			return
 		}
 	}
+}
+
+// pollRule runs check for one tick. A tick refused by the checker backoff
+// would otherwise lose a whole interval even if credentials were fixed
+// meanwhile, so it waits out the remaining backoff and checks once more. It
+// retries only once: following each new backoff window that other rules on
+// the host open would add checks between regular polls. It returns false when
+// ctx ends during the wait.
+func pollRule(ctx context.Context, interval time.Duration, check func() time.Duration) bool {
+	wait := check()
+	if wait <= 0 || wait >= interval {
+		return true
+	}
+	select {
+	case <-time.After(wait):
+	case <-ctx.Done():
+		return false
+	}
+	check()
+	return true
 }
 
 // checkSingleRule checks one rule. It returns how long to wait before trying
