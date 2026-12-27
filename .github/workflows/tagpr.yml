@@ -29,7 +29,7 @@ jobs:
 
       - id: run-tagpr
         name: Run tagpr
-        uses: Songmu/tagpr@047aec4b6c0ce166f52958b5a97f5a3d927fd65b # v1.22.0
+        uses: Songmu/tagpr@73186501bab29a71f1a712b7b2268ee84ba29ed4 # v1.22.1
 
   release:
     needs: tagpr
@@ -47,7 +47,7 @@ jobs:
           release_tag: ${{ needs.tagpr.outputs.tagpr-tag }}
           go_version_file: go.mod
       - name: Upload binaries to GitHub Release
-        uses: softprops/action-gh-release@76df9a0d4636bcedaa4271df5a97749b18adabf5 # v3.0.6
+        uses: softprops/action-gh-release@b8fc24e13ab96efed5a0dd7ec0e96411a26065e3 # v3.1.0
         with:
           tag_name: ${{ needs.tagpr.outputs.tagpr-tag }}
           files: dist/*
