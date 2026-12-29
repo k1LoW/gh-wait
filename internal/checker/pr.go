@@ -113,14 +113,31 @@ func (c *PRChecker) checkCIFinished(ctx context.Context, owner, repo string, num
 		return false, "", nil
 	}
 
-	combined, _, err := c.client.Repositories.GetCombinedStatus(ctx, owner, repo, sha, nil)
-	if err != nil {
-		return false, sha, skipNotFound(err)
-	}
-	// Only block on commit statuses if there are actual statuses.
-	// When no statuses exist, GetCombinedStatus returns "pending" by default.
-	if len(combined.Statuses) > 0 && combined.GetState() == "pending" {
-		return false, sha, nil
+	statusOpts := &github.ListOptions{PerPage: 100}
+	hasStatuses := false
+	for {
+		combined, resp, err := c.client.Repositories.GetCombinedStatus(ctx, owner, repo, sha, statusOpts)
+		if err != nil {
+			return false, sha, skipNotFound(err)
+		}
+		// The combined state is failure if any context fails, even when other
+		// contexts are still pending. Inspect every page of individual statuses.
+		// No statuses produces a combined state of pending by default.
+		if len(combined.Statuses) > 0 {
+			hasStatuses = true
+			if combined.GetState() == "pending" {
+				return false, sha, nil
+			}
+		}
+		for _, status := range combined.Statuses {
+			if status.GetState() == "pending" {
+				return false, sha, nil
+			}
+		}
+		if resp.NextPage == 0 {
+			break
+		}
+		statusOpts.Page = resp.NextPage
 	}
 
 	opts := &github.ListCheckRunsOptions{PerPage: 100}
@@ -135,7 +152,7 @@ func (c *PRChecker) checkCIFinished(ctx context.Context, owner, repo string, num
 			}
 		}
 		// Require at least one status or check run to be present
-		if opts.Page == 0 && len(combined.Statuses) == 0 && checkRuns.GetTotal() == 0 {
+		if opts.Page == 0 && !hasStatuses && checkRuns.GetTotal() == 0 {
 			return false, sha, nil
 		}
 		if resp.NextPage == 0 {
